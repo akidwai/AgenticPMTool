@@ -1,0 +1,45 @@
+# Agent runs: setup
+
+"Run Agent on GitHub" in a work item starts Claude Code in GitHub Actions on the item's repository. Claude edits the code, the workflow pushes `hfh-agent/<run key>` and opens a **draft PR**, and the board puts the PR, summary and run log into completion evidence and sends the item to the reviewer.
+
+```
+Board (browser) ──POST /api/agent-run──▶ Vercel function ──workflow_dispatch──▶ GitHub Actions (Claude Code)
+      ▲                                                                                │
+      └──── polls /api/agent-status every 20s ◀── run status + draft PR ◀──────────────┘
+```
+
+## 1. Each target repository (once per repo)
+
+1. Copy `hfh-agent.yml` to `.github/workflows/hfh-agent.yml` on the default branch (or whichever branch agents start from).
+2. **Settings → Secrets and variables → Actions:** add `ANTHROPIC_API_KEY`.
+3. **Settings → Actions → General → Workflow permissions:** turn on "Allow GitHub Actions to create and approve pull requests".
+4. Optional: add `HFH_AGENT_PR_TOKEN` (fine-grained PAT, Contents + Pull requests: write) if CI should run on agent PRs. PRs opened with the default token do not trigger other workflows.
+
+## 2. Vercel (once)
+
+Project → Settings → Environment Variables (Production), then redeploy:
+
+| Variable | Value |
+|---|---|
+| `GITHUB_TOKEN` | Fine-grained PAT limited to the target repos: **Actions: Read and write**, **Pull requests: Read**, **Contents: Read**, Metadata: Read |
+| `AGENT_RUN_PASSPHRASE` | Shared phrase teammates enter once per browser. Stops anyone with the public URL from starting runs. |
+| `AGENT_ALLOWED_REPOS` | Comma-separated `owner/repo` list, e.g. `akidwai/hfh-booking-widget,akidwai/hfh-emr` |
+| `AGENT_WORKFLOW_FILE` | Optional. Defaults to `hfh-agent.yml`. |
+
+The Anthropic key never touches Vercel or the browser. It lives only in the target repo's Actions secrets.
+
+## 3. Using it
+
+In a work item: set the **Repository URL**, a **Human reviewer** and **Acceptance criteria**, fill in the agent brief, then click **Run Agent on GitHub**. The card shows `Agent: Queued → Running → PR ready`. Outcomes:
+
+- **PR ready:** draft PR + summary added as evidence; item moves to Testing and lands in the reviewer's inbox as an implementation review.
+- **Needs human:** Claude made no changes (usually an unclear or blocked brief). Reviewer gets a question pointing at the run log.
+- **Failed:** workflow failed, or GitHub never started it within 15 minutes. Reviewer gets a question with the run log link.
+
+Approving still requires the reviewer to sign off; merging the PR is done in GitHub.
+
+## Security notes
+
+- Claude runs with Read/Edit/Write and Bash inside the ephemeral Actions runner (needed to run verification commands). `git push`, `git commit` and `gh` are blocked for Claude, and checkout does not persist credentials; only the workflow's final step pushes.
+- The job's token is limited to `contents: write` and `pull-requests: write` on that one repo.
+- Runs only work on the hosted board (Vercel), not when the HTML file is opened from disk.

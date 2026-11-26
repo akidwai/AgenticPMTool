@@ -145,3 +145,23 @@ Cleaned up the shared browser experience after publishing the project board so t
 
 **Reason for update:**
 The repo had been published for team sharing, but the visible UI still carried local/dev-oriented language and a partially merged startup path. This pass makes the shared experience clearer and more stable for non-developer teammates.
+
+---
+
+## 2026-11-26 - Agent execution via Claude Code in GitHub Actions
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+Work items can now launch a real agent run instead of only copying a brief.
+
+**Files added:** `api/_lib.js`, `api/agent-run.js`, `api/agent-status.js`, `agent-workflow/hfh-agent.yml`, `agent-workflow/README.md`, `tests/agent-api.cjs`, `tests/agent-dom.cjs`
+**Files changed:** `healthforcehub-pm.html`, `.vercelignore` (ships `api/`), `.env.example`, `AGENTS.md`, `.brain/ARCHITECTURE.md`
+
+**What changed:**
+- "Run Agent on GitHub" button + base-branch field in the Agent brief section; run status panel with run log / PR links and Check Now
+- `delivery.agentRun` state; board polls active runs and updates agent status, branch, commit, PR URL
+- Draft PR, agent summary and run log recorded as completion evidence; outcome routed to the human review inbox
+- Kanban cards show `Agent: <status>`; review inbox cards show run links
+- Vercel functions gated by shared passphrase + repo allowlist; zero npm dependencies
+
+**Verification:** all four test suites pass; UI checked in Chromium with no page errors. Not yet exercised against live GitHub/Vercel (needs env vars and the workflow in a target repo).

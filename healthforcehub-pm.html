@@ -1233,6 +1233,7 @@ function cardHTML(t,sps){
       <div class="card-title">${safe(t.title)}</div>
       <div class="card-meta">
         ${t.delivery?.reviewStatus==='pending'?'<span class="delivery-chip">Needs review</span>':''}
+        ${t.delivery?.agentRun?`<span class="delivery-chip" title="Claude Code agent run">Agent: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
         <span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span>
         ${t.storyPoints?`<span class="sp-badge">${t.storyPoints}sp</span>`:''}
         ${blocked?`<span class="blocked-badge">🚫 Blocked</span>`:''}
@@ -1866,7 +1867,7 @@ let deliveryPending=loadJSON('emr-delivery-pending',{});
 let stakeholderEditId=null;
 const WORK_TYPES=['epic','feature','story','task'];
 const WORK_LABELS={epic:'Epic',feature:'Feature',story:'User Story',task:'Task'};
-function defaultDelivery(){return {type:'task',parentId:'',reviewer:'',agentOwner:'',agentStatus:'not_requested',objective:'',criteria:'',files:'',constraints:'',commands:'',repoUrl:'',branch:'',commit:'',prUrl:'',evidence:[],reviewStatus:'draft',reviewKind:'implementation',reviewQuestion:'',reviewNotes:'',submittedAt:null,approval:null};}
+function defaultDelivery(){return {type:'task',parentId:'',reviewer:'',agentOwner:'',agentStatus:'not_requested',objective:'',criteria:'',files:'',constraints:'',commands:'',repoUrl:'',branch:'',commit:'',prUrl:'',evidence:[],reviewStatus:'draft',reviewKind:'implementation',reviewQuestion:'',reviewNotes:'',submittedAt:null,approval:null,baseBranch:'',agentRun:null};}
 function markDeliveryPending(t){deliveryPending[t.id]=clone(t);persistJSON('emr-delivery-pending',deliveryPending);}
 function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function deliveryNotice(message){const el=document.getElementById('delivery-sync');el.textContent=message;el.style.display=message?'block':'none';}
@@ -1875,15 +1876,15 @@ function deliveryField(label,id,kind='textarea',extra=''){
 }
 function installDeliveryUI(){
   const css=document.createElement('style');
-  css.textContent=`.tabs{overflow-x:auto}.tab{white-space:nowrap}.delivery-view{display:none;padding:20px 24px 36px}.delivery-panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:14px}.delivery-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.delivery-row h2,.delivery-row h3{flex:1}.work-tree{list-style:none;padding-left:18px;border-left:1px solid var(--border)}.work-tree>li{padding:8px 0}.work-tree button{max-width:100%;text-align:left;overflow-wrap:anywhere}.delivery-muted{font-size:.8rem;color:var(--muted);line-height:1.6}.delivery-chip{display:inline-block;background:var(--surface2);border-radius:6px;padding:3px 7px;font-size:.72rem}.delivery-actions{display:flex;gap:8px;flex-wrap:wrap}.delivery-check{display:block;padding:6px 0;font-size:.85rem}.delivery-check input{margin-right:8px}.delivery-details{border-top:1px solid var(--border);padding-top:14px}.delivery-details summary{cursor:pointer;font-weight:600;margin-bottom:12px}.delivery-form{display:flex;flex-direction:column;gap:14px}.delivery-review{border-left:3px solid var(--yellow)}.delivery-view a{color:var(--accent)}@media(max-width:700px){.delivery-view{padding:14px}.work-tree{padding-left:10px}.modal-footer{flex-wrap:wrap}}`;
+  css.textContent=`.tabs{overflow-x:auto}.tab{white-space:nowrap}.delivery-view{display:none;padding:20px 24px 36px}.delivery-panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:14px}.delivery-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.delivery-row h2,.delivery-row h3{flex:1}.work-tree{list-style:none;padding-left:18px;border-left:1px solid var(--border)}.work-tree>li{padding:8px 0}.work-tree button{max-width:100%;text-align:left;overflow-wrap:anywhere}.delivery-muted{font-size:.8rem;color:var(--muted);line-height:1.6}.delivery-chip{display:inline-block;background:var(--surface2);border-radius:6px;padding:3px 7px;font-size:.72rem}.delivery-actions{display:flex;gap:8px;flex-wrap:wrap}.delivery-check{display:block;padding:6px 0;font-size:.85rem}.delivery-check input{margin-right:8px}.delivery-details{border-top:1px solid var(--border);padding-top:14px}.delivery-details summary{cursor:pointer;font-weight:600;margin-bottom:12px}.delivery-form{display:flex;flex-direction:column;gap:14px}.delivery-review{border-left:3px solid var(--yellow)}.delivery-view a,#delivery-fields a{color:var(--accent)}#d-run-agent:disabled{opacity:.6;cursor:default}@media(max-width:700px){.delivery-view{padding:14px}.work-tree{padding-left:10px}.modal-footer{flex-wrap:wrap}}`;
   document.head.appendChild(css);
   const section=document.createElement('section');section.className='delivery-form';section.id='delivery-fields';
   section.innerHTML=`<details class="delivery-details" open><summary>Work structure and ownership</summary><div class="delivery-form">
     <div class="form-row"><div class="form-group"><label for="d-type">Work item type</label><select id="d-type" onchange="refreshParentOptions()">${WORK_TYPES.map(t=>`<option value="${t}">${WORK_LABELS[t]}</option>`).join('')}</select></div><div class="form-group"><label for="d-parent">Parent work item</label><select id="d-parent"></select></div></div>
     <div class="form-row"><div class="form-group"><label for="d-reviewer">Human reviewer</label><select id="d-reviewer"></select></div>${deliveryField('Executing agent','d-agent','text','placeholder="Agent or session name"')}</div>
     <div class="form-group"><label for="d-agent-status">Agent execution status</label><select id="d-agent-status"><option value="not_requested">Not requested</option><option value="queued">Queued</option><option value="running">Running</option><option value="needs_human">Needs human</option><option value="completed">Completed</option><option value="failed">Failed</option></select></div>
-    <p class="delivery-muted">Assignee above is the accountable human owner. Agent status is recorded manually; this board does not launch agents.</p></div></details>
-    <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
+    <p class="delivery-muted">Assignee above is the accountable human owner. Agent status updates automatically for GitHub agent runs started from this board; otherwise record it here.</p></div></details>
+    <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<div class="form-group"><label for="d-base-branch">Agent base branch</label><input id="d-base-branch" type="text" placeholder="Repository default branch"></div><div class="delivery-actions"><button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><button type="button" class="btn btn-primary" id="d-run-agent" onclick="startAgentRun()">Run Agent on GitHub</button></div><div id="d-agent-run" class="delivery-muted"></div><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
     <details class="delivery-details"><summary>GitHub and completion evidence</summary><div class="delivery-form">${deliveryField('Repository URL','d-repo','url')}${deliveryField('Branch','d-branch','text')}${deliveryField('Commit SHA','d-commit','text')}${deliveryField('Pull request URL','d-pr','url')}<p class="delivery-muted">Links are recorded manually; CI status is not automatically verified.</p><div id="d-evidence-list"></div><div class="form-row"><div class="form-group"><label for="d-evidence-type">Evidence type</label><select id="d-evidence-type"><option value="test">Test result</option><option value="screenshot">Screenshot link</option><option value="pr">Pull request</option><option value="note">Verification note</option></select></div>${deliveryField('Evidence description','d-evidence-text','text')}</div>${deliveryField('Evidence URL (optional)','d-evidence-url','url')}<button type="button" class="btn btn-secondary" onclick="addEvidence()">Add Evidence</button></div></details>
     <details class="delivery-details" open><summary>Human review</summary><div class="delivery-form"><div id="d-review-summary" class="delivery-muted"></div><div class="form-group"><label for="d-review-kind">Request type</label><select id="d-review-kind"><option value="implementation">Completed implementation</option><option value="plan">Proposed plan</option><option value="question">Question or decision</option></select></div>${deliveryField('Question or review context','d-question')}<button type="button" class="btn btn-secondary" onclick="submitWorkReview()">Save and Request Review</button></div></details>`;
   document.querySelector('#task-overlay .modal-body').appendChild(section);
@@ -1897,7 +1898,7 @@ let evidenceBuffer=[];
 function fillDeliveryForm(task){
   const d={...defaultDelivery(),...(task?.delivery||{})};
   evidenceBuffer=clone(d.evidence||[]);
-  const fields={type:'type',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
+  const fields={type:'type',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands','base-branch':'baseBranch',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
   for(const [id,key] of Object.entries(fields))document.getElementById('d-'+id).value=d[key]||'';
   const reviewer=document.getElementById('d-reviewer');
   reviewer.innerHTML='<option value="">Choose reviewer</option>'+members.map(m=>`<option value="${safe(m.id)}">${safe(m.name)}</option>`).join('');reviewer.value=d.reviewer;
@@ -1905,6 +1906,7 @@ function fillDeliveryForm(task){
   document.getElementById('d-review-summary').textContent=`Review: ${d.reviewStatus}${d.approval?' | Signed off by '+d.approval.name:''}${d.reviewNotes?' | '+d.reviewNotes:''}`;
   document.getElementById('d-github-links').innerHTML=[['Repository',d.repoUrl],['Pull Request',d.prUrl]].filter(([,url])=>url&&httpUrl(url)).map(([label,url])=>`<a href="${safe(url)}" target="_blank" rel="noopener noreferrer">Open ${label}</a>`).join(' | ');
   document.getElementById('d-brief-output').style.display='none';
+  renderAgentRunPanel(task);
   ['d-evidence-text','d-evidence-url'].forEach(id=>document.getElementById(id).value='');
   renderEvidence();
 }
@@ -1918,7 +1920,7 @@ function refreshParentOptions(selected){
 function httpUrl(value){if(!value)return true;try{return ['http:','https:'].includes(new URL(value).protocol);}catch{return false;}}
 function readDeliveryForm(before){
   const d={...defaultDelivery(),...(before?.delivery||{})};
-  const fields={type:'type',parent:'parentId',reviewer:'reviewer',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
+  const fields={type:'type',parent:'parentId',reviewer:'reviewer',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands','base-branch':'baseBranch',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
   for(const [id,key] of Object.entries(fields))d[key]=document.getElementById('d-'+id).value.trim();
   if(!httpUrl(d.repoUrl)||!httpUrl(d.prUrl)){alert('Repository and PR links must be valid HTTP or HTTPS URLs.');return null;}
   d.evidence=clone(evidenceBuffer);
@@ -1993,7 +1995,7 @@ function renderDeliveryViews(){
   function tree(items,seen=new Set()) {return `<ul class="work-tree">${items.filter(t=>visible.has(t.id)&&!seen.has(t.id)).map(t=>{const next=new Set(seen);next.add(t.id);const r=rollup(t);return `<li><div class="delivery-row"><span class="delivery-chip">${WORK_LABELS[t.delivery?.type]||'Task'}</span><button class="btn btn-secondary btn-sm" data-open-work="${safe(t.id)}">${safe(t.title)}</button><span class="delivery-muted">${safe(STAT_LBL[t.status])} | ${r.done}/${r.total} leaf items done (${Math.round(r.done/r.total*100)}%)</span></div>${tree(tasks.filter(x=>x.delivery?.parentId===t.id),next)}</li>`;}).join('')}</ul>`;}
   document.getElementById('hierarchy-view').innerHTML=`<div class="delivery-row"><h2>Project Work Hierarchy</h2><button class="btn btn-primary" onclick="openModal()">Add Work Item</button></div><p class="delivery-muted">Project / Epic / Feature / User Story / Task. Existing tasks remain unparented until organized. Progress counts completed leaf items.</p>`+projects.filter(p=>!activeProjectId||p.id===activeProjectId).map(p=>`<section class="delivery-panel"><h3>${safe(p.name)}</h3><p class="delivery-muted">Stakeholders: ${safe(stakeholders.filter(s=>s.projectIds.includes(p.id)).map(s=>s.name).join(', ')||'None assigned')}</p>${tree(tasks.filter(t=>t.projectId===p.id&&!t.delivery?.parentId))}</section>`).join('')+(!activeProjectId?`<section class="delivery-panel"><h3>No Project</h3>${tree(tasks.filter(t=>!t.projectId&&!t.delivery?.parentId))}</section>`:'');
   const pending=filtered.filter(t=>t.delivery?.reviewStatus==='pending');document.getElementById('review-count').textContent=pending.length?`(${pending.length})`:'';
-  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p><p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div><div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
+  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p>${d.agentRun?`<p class="delivery-muted">${agentRunLinks(d.agentRun)}</p>`:''}<p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div><div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
   renderStakeholders();
   document.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
   document.querySelectorAll('[data-review-id]').forEach(b=>b.onclick=()=>decideReview(b.dataset.reviewId,b.dataset.decision,document.getElementById('review-note-'+b.dataset.reviewId).value));
@@ -2016,6 +2018,129 @@ async function loadDeliveryCloud(){
   stakeholders=[...byId.values()];persistJSON('emr-stakeholders',stakeholders);
   deliveryNotice('');
 }
+/* Agent execution: starts Claude Code in GitHub Actions through the Vercel /api endpoints,
+   then polls the run and feeds the draft PR, summary and run log into evidence and the review inbox. */
+const AGENT_PASS_KEY='emr-agent-pass';
+const AGENT_POLL_MS=20000;
+const AGENT_START_TIMEOUT_MS=15*60*1000;
+const AGENT_TERMINAL=['completed','failed','needs_human'];
+const AGENT_STATUS_LABEL={queued:'Queued',running:'Running',completed:'PR ready',failed:'Failed',needs_human:'Needs human',not_requested:'Not requested'};
+let agentPollBusy=false;
+function githubRepo(url){const m=String(url||'').trim().match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:[\/?#].*)?$/);return m&&m[2]!=='.'&&m[2]!=='..'?m[1]+'/'+m[2]:'';}
+function agentRunActive(r){return !!r&&!AGENT_TERMINAL.includes(r.status);}
+function agentRunLinks(r){
+  const links=[['Run log',r.runUrl],['Pull request',r.prUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
+  return `Agent run: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${r.error?' | '+safe(r.error):''}`;
+}
+function renderAgentRunPanel(task){
+  const el=document.getElementById('d-agent-run'),btn=document.getElementById('d-run-agent');if(!el||!btn)return;
+  const r=task?.delivery?.agentRun,active=agentRunActive(r);
+  btn.textContent=active?'Agent Running...':r?'Run Agent Again':'Run Agent on GitHub';
+  btn.disabled=active;
+  el.innerHTML=r?`${agentRunLinks(r)}<br>Started by ${safe(r.startedBy||'Unknown')}, ${safe(new Date(r.startedAt).toLocaleString())}${r.checkedAt?' | Last checked '+safe(new Date(r.checkedAt).toLocaleTimeString()):''}${active?' <button type="button" class="btn btn-secondary btn-sm" onclick="pollAgentRuns(true)">Check Now</button>':''}`
+    :'Runs Claude Code in GitHub Actions on the repository below. It opens a draft pull request and sends the result to the human reviewer.';
+}
+function agentPassphrase(){let p=localStorage.getItem(AGENT_PASS_KEY)||'';if(!p){p=(prompt('Agent run passphrase (ask the board owner):')||'').trim();if(p)localStorage.setItem(AGENT_PASS_KEY,p);}return p;}
+function agentApiAvailable(){return typeof fetch==='function'&&typeof location!=='undefined'&&/^https?:$/.test(location.protocol);}
+async function startAgentRun(){
+  const before=tasks.find(t=>t.id===editId);
+  if(agentRunActive(before?.delivery?.agentRun)){alert('An agent run is already in progress for this item.');return;}
+  const repo=githubRepo(document.getElementById('d-repo').value);
+  if(!repo){alert('Add the GitHub repository URL (in "GitHub and completion evidence") first.');return;}
+  if(!document.getElementById('d-reviewer').value){alert('Choose a human reviewer so the agent result can be reviewed.');return;}
+  if(!document.getElementById('d-criteria').value.trim()){alert('Add acceptance criteria so the agent knows when the work is done.');return;}
+  if(!agentApiAvailable()){alert('Agent runs need the hosted board on Vercel. They are not available when the file is opened directly.');return;}
+  if(!confirm(`Start Claude Code on ${repo}? It will push a branch and open a draft pull request.`))return;
+  const pass=agentPassphrase();if(!pass)return;
+  const t=saveTask();if(!t)return;
+  let res,data;
+  try{
+    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo,baseBranch:t.delivery.baseBranch,taskId:t.id,title:t.title,brief:buildAgentBrief(t)})});
+    data=await res.json().catch(()=>({}));
+  }catch(e){alert('Could not reach the agent service: '+e.message);return;}
+  if(res.status===401)localStorage.removeItem(AGENT_PASS_KEY);
+  if(!res.ok){alert('Agent run not started: '+(data.error||('HTTP '+res.status)));return;}
+  const prev=clone(t),d=t.delivery;
+  d.agentRun={key:data.runKey,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
+  d.agentStatus='queued';d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
+  // A new run replaces whatever was reviewed before.
+  if(d.approval||d.reviewStatus!=='draft'){d.approval=null;d.reviewStatus='draft';d.submittedAt=null;d.reviewNotes='';}
+  if(['backlog','feature','ready'].includes(t.status))t.status='inprogress';
+  const log=recordAgentRun(t,'claude_code',`Claude Code run ${data.runKey} on ${data.repo}`);log.externalKey=data.runKey;log.status='queued';saveAgentRuns();
+  recordEvent('task',t.id,'agent_run_started',prev,t,{runKey:data.runKey,repo:data.repo});
+  markDeliveryPending(t);save();renderAll();
+  if(typeof setTimeout==='function')setTimeout(()=>pollAgentRuns(true),5000);
+}
+// Applies one /api/agent-status response to a task. Idempotent: evidence ids are keyed by run.
+// Returns true only when something other than the last-checked time changed.
+function applyAgentStatus(t,s,now=Date.now()){
+  const r=t.delivery?.agentRun;if(!r||!agentRunActive(r))return false;
+  const sig=()=>{const c=r.checkedAt;r.checkedAt=null;const out=JSON.stringify([t.status,t.delivery]);r.checkedAt=c;return out;};
+  const before=sig();updateAgentRun(t,s,now);return sig()!==before;
+}
+function updateAgentRun(t,s,now){
+  const d=t.delivery,r=d.agentRun;
+  let status=s.boardStatus||'queued';
+  if(!s.found&&now-Date.parse(r.startedAt)>AGENT_START_TIMEOUT_MS){status='failed';r.error='GitHub did not start the workflow. Check the repository Actions tab and workflow setup.';}
+  r.status=status;r.conclusion=s.conclusion||null;r.runUrl=s.runUrl||r.runUrl;r.checkedAt=new Date(now).toISOString();
+  d.agentStatus=status;
+  const note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:r.checkedAt,author:'Claude Code agent'});};
+  if(s.pr){
+    r.prUrl=s.pr.url;d.prUrl=s.pr.url;d.branch=s.pr.branch||r.branch;if(s.pr.sha)d.commit=s.pr.sha;
+    note('agent-pr-'+r.key,'pr',`Draft PR #${s.pr.number} opened by Claude Code`,s.pr.url);
+    if(s.pr.summary)note('agent-summary-'+r.key,'note','Agent summary:\n'+String(s.pr.summary).slice(0,4000));
+  }
+  if(!AGENT_TERMINAL.includes(status))return true;
+  r.finishedAt=r.checkedAt;
+  if(r.runUrl)note('agent-log-'+r.key,'note',`Agent workflow finished: ${s.conclusion||status}`,r.runUrl);
+  if(d.reviewer){
+    d.approval=null;d.reviewNotes='';d.submittedAt=r.finishedAt;d.reviewStatus='pending';
+    if(status==='completed'){d.reviewKind='implementation';if(t.status!=='done')t.status='testing';}
+    else{
+      d.reviewKind='question';
+      d.reviewQuestion=status==='failed'
+        ?`The agent run failed${s.pr?' after opening a partial pull request':''}. Check the run log, then retry, adjust the brief, or take over manually.`
+        :'The agent finished without changing any files. Its explanation is in the run log summary. Clarify the brief or take over manually.';
+    }
+  }
+  return true;
+}
+function refreshOpenAgentForm(t){
+  if(editId!==t.id||!document.getElementById('task-overlay').classList.contains('open'))return;
+  const d=t.delivery;
+  for(const [id,key] of [['d-branch','branch'],['d-commit','commit'],['d-pr','prUrl'],['d-agent-status','agentStatus'],['d-review-kind','reviewKind'],['d-question','reviewQuestion']])document.getElementById(id).value=d[key]||'';
+  document.getElementById('f-status').value=t.status;
+  for(const e of d.evidence)if(!evidenceBuffer.some(x=>x.id===e.id))evidenceBuffer.push(clone(e));
+  renderEvidence();renderAgentRunPanel(t);
+}
+async function pollAgentRuns(force=false){
+  if(agentPollBusy||!agentApiAvailable())return;
+  if(!force&&typeof document.hidden==='boolean'&&document.hidden)return;
+  const active=tasks.filter(t=>agentRunActive(t.delivery?.agentRun));if(!active.length)return;
+  const pass=localStorage.getItem(AGENT_PASS_KEY);if(!pass)return;
+  agentPollBusy=true;let changed=false;
+  try{
+    for(const t of active){
+      const r=t.delivery.agentRun;
+      try{
+        const res=await fetch(`/api/agent-status?repo=${encodeURIComponent(r.repo)}&key=${encodeURIComponent(r.key)}`,{headers:{'x-agent-passphrase':pass},cache:'no-store'});
+        const data=await res.json().catch(()=>({}));
+        if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);break;}
+        if(!res.ok){r.error=data.error||('Status check failed (HTTP '+res.status+')');continue;}
+        r.error='';
+        const prev=clone(t),prevStatus=r.status;
+        if(applyAgentStatus(t,data)){
+          const log=agentRuns.find(x=>x.externalKey===r.key);
+          if(log){Object.assign(log,{status:r.status,runUrl:r.runUrl,prUrl:r.prUrl,finishedAt:r.finishedAt});saveAgentRuns();}
+          if(prevStatus!==r.status)recordEvent('task',t.id,'agent_run_'+r.status,prev,t,{runKey:r.key});
+          markDeliveryPending(t);changed=true;refreshOpenAgentForm(t);
+        }else if(editId===t.id)renderAgentRunPanel(t);
+      }catch(e){r.error='Could not reach the agent service.';}
+    }
+    if(changed)save();
+    renderAll();
+  }finally{agentPollBusy=false;}
+}
 installDeliveryUI();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
@@ -2025,6 +2150,7 @@ if(typeof supabase !== 'undefined'){
   setDbStatus('local','Local');
   renderAll();
 }
+if(typeof setInterval==='function'){setInterval(pollAgentRuns,AGENT_POLL_MS);setTimeout(()=>pollAgentRuns(true),4000);}
 </script>
 
 </body>

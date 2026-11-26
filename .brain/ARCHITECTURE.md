@@ -1,5 +1,16 @@
 # ARCHITECTURE - HealthForceHub PM
 
+## Agent Execution (2026-11-26)
+Decision: the board runs agents as Claude Code inside GitHub Actions on the work item's repository, started through Vercel functions. It does not call the model from the browser.
+
+Flow: `startAgentRun()` saves the item and POSTs the generated brief to `/api/agent-run`. The function checks a shared passphrase (`AGENT_RUN_PASSPHRASE`) and a repo allowlist (`AGENT_ALLOWED_REPOS`), then calls `workflow_dispatch` on `.github/workflows/hfh-agent.yml` with a random run key. The workflow's `run-name` and branch (`hfh-agent/<key>`) embed the key, so `/api/agent-status` finds the run and its PR without storing anything server-side. Claude only edits the working tree; the final workflow step commits, pushes and opens a draft PR with Claude's summary as the body.
+
+State lives in `tasks.delivery.agentRun` (key, repo, branch, status, runUrl, prUrl, startedBy, timestamps), so it syncs through the existing delivery JSONB. Any open board holding the passphrase polls active runs every 20s. `applyAgentStatus()` is idempotent (evidence ids are keyed by run) and reports a change only when something besides the check time moved, so polling does not churn Supabase. Terminal outcomes route to the review inbox: completed → implementation review (item to Testing); needs_human/failed → question review.
+
+Why: real code changes need a repo checkout, tools and a runner. Actions provides that with an audit trail, and the PR keeps humans in control of merges. Secrets: the GitHub PAT is in Vercel env, and the Anthropic key is in each target repo's Actions secrets. Neither reaches the browser.
+
+Accepted trade-offs: the passphrase is shared, not per-user auth (consistent with the no-auth-gate preference). Status is polled, not webhooked. A run that never starts is marked failed after 15 minutes. Runs require the hosted board.
+
 ## Delivery Release (2026-11-09)
 The current app syncs core tasks, projects and members with the deployed text-ID compatibility schema. For this release, execution context is stored in `tasks.delivery` JSONB, rather than the earlier UUID `task_briefs` proposal. Stakeholders are independent profiles with multiple project IDs in `pm_stakeholders.profile`. This keeps the existing live data model intact.
 

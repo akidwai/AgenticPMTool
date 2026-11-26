@@ -14,6 +14,9 @@ A single-file project management board (`healthforcehub-pm.html`) for tracking t
 python serve.py
 # then open http://localhost:8080/healthforcehub-pm.html
 ```
+Agent runs need the `/api` functions, so they only work on Vercel (or `vercel dev`).
+
+Tests: `node tests/delivery-workflows.cjs`, `node tests/agent-api.cjs`, and with linkedom on `NODE_PATH`: `tests/delivery-dom.cjs`, `tests/agent-dom.cjs`.
 
 ## Key files
 | Path | Purpose |
@@ -23,6 +26,8 @@ python serve.py
 | `.brain/ARCHITECTURE.md` | Technical decisions and rationale |
 | `.brain/SCHEMA.md` | Data model reference |
 | `.brain/BUILD_LOG.md` | Append-only work journal |
+| `api/` | Vercel functions that start and track Claude Code agent runs (no npm deps) |
+| `agent-workflow/` | GitHub Actions workflow to copy into target repos + setup guide |
 
 ## Active projects (2026-05-22)
 1. **EMR Core Platform** - foundation modules (patient reg, clinical notes, prescriptions)
@@ -41,4 +46,6 @@ python serve.py
 - Do not add auth gates (current team is small and internal)
 
 ## Current status
+Agent execution (2026-11-26): "Run Agent on GitHub" starts Claude Code in GitHub Actions on the work item's repo via `api/agent-run.js`; the board polls `api/agent-status.js`, records the draft PR, summary and run log as evidence, and routes the item to the human review inbox. Setup: `agent-workflow/README.md`.
+
 The project board now supports inline owner creation from the project modal: users can create a new team member as an owner and assign them to a new or existing project in one flow. The shared browser-facing experience has been cleaned up for teammates: project workspace branding, storage status copy, page metadata, and favicon are in place. Local development uses `serve.py` for UTF-8/no-cache responses, and the public share link is GitHub Pages-backed. Critical path remains Booking Widget (HFH API credentials -> middleware server -> Stripe webhook -> Twilio SMS -> QA -> launch).
