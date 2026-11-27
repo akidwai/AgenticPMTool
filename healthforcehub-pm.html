@@ -1245,7 +1245,7 @@ function cardHTML(t,sps){
       <div class="card-title">${safe(t.title)}</div>
       <div class="card-meta">
         ${t.delivery?.reviewStatus==='pending'?'<span class="delivery-chip">Needs review</span>':''}
-        ${t.delivery?.agentRun?`<span class="delivery-chip" title="Claude Code agent run">Agent: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
+        ${t.delivery?.agentRun?`<span class="delivery-chip" title="Claude Code agent run">${t.delivery.agentRun.mode==='dry_run'?'Dry run':'Agent'}: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
         <span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span>
         ${t.storyPoints?`<span class="sp-badge">${t.storyPoints}sp</span>`:''}
         ${blocked?`<span class="blocked-badge">🚫 Blocked</span>`:''}
@@ -2286,7 +2286,7 @@ function githubRepo(url){const m=String(url||'').trim().match(/^https?:\/\/(?:ww
 function agentRunActive(r){return !!r&&!AGENT_TERMINAL.includes(r.status);}
 function agentRunLinks(r){
   const links=[['Run log',r.runUrl],['Pull request',r.prUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
-  return `Agent run: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${r.error?' | '+safe(r.error):''}`;
+  return `${r.mode==='dry_run'?'Dry run':'Agent run'}: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${r.error?' | '+safe(r.error):''}`;
 }
 function renderAgentRunPanel(task){
   const el=document.getElementById('d-agent-run'),btn=document.getElementById('d-run-agent');if(!el||!btn)return;
@@ -2312,7 +2312,8 @@ function startAgentRun(){
   if(!agentApiAvailable())return agentMsg('Agent runs need the hosted board on Vercel. They are not available when the file is opened directly.','error');
   const hasPass=!!localStorage.getItem(AGENT_PASS_KEY);
   const el=document.getElementById('d-agent-confirm');
-  el.innerHTML=`<p style="margin-bottom:10px"><strong>Start Claude Code on ${safe(repo)}?</strong><br><span class="delivery-muted">It will push a branch and open a draft pull request for review.</span></p>`
+  el.innerHTML=`<p style="margin-bottom:10px"><strong>Start an agent run on ${safe(repo)}?</strong><br><span class="delivery-muted">It will push a branch and open a draft pull request for review.</span></p>`
+    +`<fieldset style="border:none;padding:0;margin:0 0 10px"><legend class="delivery-muted" style="margin-bottom:4px">Run type</legend><label class="delivery-check"><input type="radio" name="d-agent-mode" value="claude" checked>Real run: Claude Code makes the changes</label><label class="delivery-check"><input type="radio" name="d-agent-mode" value="dry_run">Dry run: free pipeline test, no AI (adds one line to HFH_AGENT_DRY_RUN.md)</label></fieldset>`
     +(hasPass?`<p class="delivery-muted" style="margin-bottom:10px">Using the saved passphrase. <a href="#" onclick="event.preventDefault();forgetAgentPassphrase()">Use a different one</a></p>`
       :`<div class="form-group" style="margin-bottom:10px"><label for="d-agent-pass">Agent run passphrase</label><input id="d-agent-pass" type="password" autocomplete="off" placeholder="Ask the board owner" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmAgentRun();}"></div>`)
     +`<div class="delivery-actions"><button type="button" class="btn btn-primary" id="d-agent-go" onclick="confirmAgentRun()">Start Run</button><button type="button" class="btn btn-secondary" onclick="hideAgentConfirm()">Cancel</button></div>`;
@@ -2323,30 +2324,31 @@ function startAgentRun(){
 async function confirmAgentRun(){
   const input=document.getElementById('d-agent-pass');
   const pass=input?input.value.trim():(localStorage.getItem(AGENT_PASS_KEY)||'');
+  const mode=[...document.querySelectorAll('input[name="d-agent-mode"]')].find(r=>r.checked)?.value||'claude';
   if(!pass){agentMsg('Enter the agent run passphrase.','error');input?.focus();return;}
   const saved=saveTask();if(!saved)return;
   openModal(saved.id);
   document.getElementById('d-run-agent').closest('details').open=true;
   const t=tasks.find(x=>x.id===saved.id);
-  agentMsg('Starting the agent run on GitHub...');document.getElementById('d-run-agent').disabled=true;
+  agentMsg(mode==='dry_run'?'Starting a dry run on GitHub...':'Starting the agent run on GitHub...');document.getElementById('d-run-agent').disabled=true;
   let res,data;
   try{
-    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo:githubRepo(t.delivery.repoUrl),baseBranch:t.delivery.baseBranch,taskId:t.id,title:t.title,brief:buildAgentBrief(t)})});
+    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo:githubRepo(t.delivery.repoUrl),baseBranch:t.delivery.baseBranch,taskId:t.id,title:t.title,brief:buildAgentBrief(t),mode})});
     data=await res.json().catch(()=>({}));
   }catch(e){renderAgentRunPanel(t);agentMsg('Could not reach the agent service: '+e.message,'error');return;}
   if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);renderAgentRunPanel(t);agentMsg('That passphrase was not accepted. Click Run Agent on GitHub to try again.','error');return;}
   if(!res.ok){renderAgentRunPanel(t);agentMsg('Agent run not started: '+(data.error||('HTTP '+res.status)),'error');return;}
   localStorage.setItem(AGENT_PASS_KEY,pass);
   const prev=clone(t),d=t.delivery;
-  d.agentRun={key:data.runKey,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
-  d.agentStatus='queued';d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
+  d.agentRun={key:data.runKey,mode:data.mode||mode,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
+  d.agentStatus='queued';if(mode!=='dry_run')d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
   // A new run replaces whatever was reviewed before.
   if(d.approval||d.reviewStatus!=='draft'){d.approval=null;d.reviewStatus='draft';d.submittedAt=null;d.reviewNotes='';}
   if(['backlog','feature','ready'].includes(t.status))t.status='inprogress';
   const log=recordAgentRun(t,'claude_code',`Claude Code run ${data.runKey} on ${data.repo}`);log.externalKey=data.runKey;log.status='queued';saveAgentRuns();
   recordEvent('task',t.id,'agent_run_started',prev,t,{runKey:data.runKey,repo:data.repo});
   markDeliveryPending(t);save();renderAll();refreshOpenAgentForm(t);
-  agentMsg('Agent run started. This card updates automatically as GitHub reports progress.','ok');
+  agentMsg((mode==='dry_run'?'Dry run started.':'Agent run started.')+' This card updates automatically as GitHub reports progress.','ok');
   if(typeof setTimeout==='function')setTimeout(()=>pollAgentRuns(true),5000);
 }
 // Applies one /api/agent-status response to a task. Idempotent: evidence ids are keyed by run.
@@ -2365,7 +2367,7 @@ function updateAgentRun(t,s,now){
   const note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:r.checkedAt,author:'Claude Code agent'});};
   if(s.pr){
     r.prUrl=s.pr.url;d.prUrl=s.pr.url;d.branch=s.pr.branch||r.branch;if(s.pr.sha)d.commit=s.pr.sha;
-    note('agent-pr-'+r.key,'pr',`Draft PR #${s.pr.number} opened by Claude Code`,s.pr.url);
+    note('agent-pr-'+r.key,'pr',`Draft PR #${s.pr.number} opened by ${r.mode==='dry_run'?'a dry run (no AI)':'Claude Code'}`,s.pr.url);
     if(s.pr.summary)note('agent-summary-'+r.key,'note','Agent summary:\n'+String(s.pr.summary).slice(0,4000));
   }
   if(!AGENT_TERMINAL.includes(status))return true;

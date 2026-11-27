@@ -182,3 +182,19 @@ Work items can now launch a real agent run instead of only copying a brief.
 - Run Agent uses an in-page confirmation and passphrase field instead of confirm()/prompt()
 
 **Verification:** five test suites pass; UI checked in Chromium (project cards, module editor, import preview, agent confirmation) with no page errors or native dialogs. `project_modules.sql` still needs to be applied to the live Supabase project.
+
+---
+
+## 2026-11-27 - Free dry runs and Claude plan token for agent runs
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+The first live runs on the preview reached Claude Code but failed with "Credit balance is too low" on the Anthropic API key. Asif wants to stay on free tiers until production.
+
+**What changed:**
+- Workflow accepts `CLAUDE_CODE_OAUTH_TOKEN` (Claude plan) and prefers it over `ANTHROPIC_API_KEY`
+- New `mode` input: `dry_run` skips Claude, appends a line to `HFH_AGENT_DRY_RUN.md` and opens a `[HFH agent dry run]` draft PR
+- `/api/agent-run` accepts `mode`; it only sends the input for dry runs so older workflow files still work for real runs, and explains a 422 from an older file
+- Board confirmation offers Real run / Dry run; cards, run panel and PR evidence say "Dry run"
+
+**Verification:** five suites pass (dry-run cases added to agent-api and agent-dom); dry-run shell step run locally with quoting edge cases; confirmation UI checked in Chromium.

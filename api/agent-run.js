@@ -1,6 +1,6 @@
 // POST /api/agent-run
 // Starts the Claude Code GitHub Actions workflow for one board task.
-// Body: { passphrase, repo, baseBranch?, taskId, title, brief }
+// Body: { passphrase, repo, baseBranch?, taskId, title, brief, mode? }  mode: 'claude' (default) | 'dry_run'
 const L = require('./_lib');
 
 function create(env = process.env, fetchImpl = fetch) {
@@ -22,6 +22,9 @@ function create(env = process.env, fetchImpl = fetch) {
     if (!brief) return L.send(res, 400, { error: 'The agent brief is empty.' });
     if (brief.length > L.MAX_BRIEF) return L.send(res, 400, { error: `The agent brief is too long (max ${L.MAX_BRIEF} characters).` });
 
+    const mode = body.mode === undefined || body.mode === '' ? 'claude' : body.mode;
+    if (!L.MODES.includes(mode)) return L.send(res, 400, { error: 'mode must be "claude" or "dry_run".' });
+
     let base = typeof body.baseBranch === 'string' ? body.baseBranch.trim() : '';
     if (base && !L.BRANCH_RE.test(base)) return L.send(res, 400, { error: 'Base branch name is not valid.' });
     if (!base) {
@@ -33,15 +36,20 @@ function create(env = process.env, fetchImpl = fetch) {
     const runKey = L.newRunKey();
     const dispatch = await L.gh(cfg, `/repos/${repo.full}/actions/workflows/${encodeURIComponent(cfg.workflow)}/dispatches`, {
       method: 'POST',
-      body: JSON.stringify({ ref: base, inputs: { run_key: runKey, task_title: title, brief } })
+      // Only send `mode` for dry runs so older workflow files without that input keep working for real runs.
+      body: JSON.stringify({ ref: base, inputs: { run_key: runKey, task_title: title, brief, ...(mode === 'dry_run' ? { mode } : {}) } })
     }, fetchImpl);
-    if (!dispatch.ok) return L.send(res, 502, { error: L.ghError(dispatch, 'Starting the agent workflow') });
+    if (!dispatch.ok) {
+      const unexpected = dispatch.status === 422 && /unexpected inputs/i.test(dispatch.data?.message || '');
+      return L.send(res, 502, { error: unexpected ? 'This repository has an older hfh-agent.yml without dry-run support. Copy the latest agent-workflow/hfh-agent.yml into it.' : L.ghError(dispatch, 'Starting the agent workflow') });
+    }
 
     return L.send(res, 202, {
       runKey,
       repo: repo.full,
       baseBranch: base,
       branch: L.agentBranch(runKey),
+      mode,
       workflowUrl: `https://github.com/${repo.full}/actions/workflows/${cfg.workflow}`,
       startedAt: new Date().toISOString()
     });

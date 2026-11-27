@@ -11,7 +11,10 @@ Board (browser) ──POST /api/agent-run──▶ Vercel function ──workflo
 ## 1. Each target repository (once per repo)
 
 1. Copy `hfh-agent.yml` to `.github/workflows/hfh-agent.yml` on the default branch (or whichever branch agents start from).
-2. **Settings → Secrets and variables → Actions:** add `ANTHROPIC_API_KEY`.
+2. **Settings → Secrets and variables → Actions:** add one credential for real runs:
+   - `CLAUDE_CODE_OAUTH_TOKEN`: uses your Claude plan (Pro/Max), so no API credits are needed. Create it on your computer with `npx @anthropic-ai/claude-code setup-token` (Windows PowerShell: `npx.cmd ...`) and paste the token it prints.
+   - or `ANTHROPIC_API_KEY`: uses prepaid Anthropic API credits.
+   If both are set, the plan token is used. Dry runs need neither.
 3. **Settings → Actions → General → Workflow permissions:** turn on "Allow GitHub Actions to create and approve pull requests".
 4. Optional: add `HFH_AGENT_PR_TOKEN` (fine-grained PAT, Contents + Pull requests: write) if CI should run on agent PRs. PRs opened with the default token do not trigger other workflows.
 
@@ -26,7 +29,11 @@ Project → Settings → Environment Variables (Production), then redeploy:
 | `AGENT_ALLOWED_REPOS` | Comma-separated `owner/repo` list, e.g. `akidwai/hfh-booking-widget,akidwai/hfh-emr` |
 | `AGENT_WORKFLOW_FILE` | Optional. Defaults to `hfh-agent.yml`. |
 
-The Anthropic key never touches Vercel or the browser. It lives only in the target repo's Actions secrets.
+The Claude credential (plan token or API key) never touches Vercel or the browser. It lives only in the target repo's Actions secrets.
+
+## Dry runs (free)
+
+The confirmation box offers **Dry run: free pipeline test, no AI**. GitHub Actions adds one line to `HFH_AGENT_DRY_RUN.md`, opens a draft PR titled `[HFH agent dry run] ...`, and the board treats it like a real run: card status, PR evidence, and the review inbox. Use it to test the board, GitHub token, workflow and review flow without spending model usage. Close dry-run PRs without merging.
 
 ## 3. Using it
 

@@ -65,6 +65,20 @@ async function call(handler, req) { const res = mockRes(); await handler(req, re
   assert.equal(f.calls[1].opts.headers.Authorization, 'Bearer ghp_test');
   assert.ok(!res.body.includes('ghp_test'), 'token must never be returned');
 
+  assert.equal(started.mode, 'claude');
+  assert.equal('mode' in dispatched.inputs, false, 'real runs do not send mode (older workflows keep working)');
+
+  // Dry runs pass mode through; unknown modes are rejected before GitHub.
+  assert.equal((await call(runApi.create(env, mockFetch({})), { method: 'POST', body: { ...good, mode: 'yolo' } })).statusCode, 400);
+  f = mockFetch({ 'POST /repos/akidwai/target-repo/actions/workflows/hfh-agent.yml/dispatches': [204, undefined] });
+  res = await call(runApi.create(env, f), { method: 'POST', body: { ...good, baseBranch: 'main', mode: 'dry_run' } });
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.json().mode, 'dry_run');
+  assert.equal(JSON.parse(f.calls[0].opts.body).inputs.mode, 'dry_run');
+  f = mockFetch({ 'POST /repos/akidwai/target-repo/actions/workflows/hfh-agent.yml/dispatches': [422, { message: 'Unexpected inputs provided: ["mode"]' }] });
+  res = await call(runApi.create(env, f), { method: 'POST', body: { ...good, baseBranch: 'main', mode: 'dry_run' } });
+  assert.match(res.json().error, /older hfh-agent\.yml/);
+
   f = mockFetch({ 'POST /repos/akidwai/target-repo/actions/workflows/hfh-agent.yml/dispatches': [204, undefined] });
   res = await call(runApi.create(env, f), { method: 'POST', body: JSON.stringify({ ...good, baseBranch: 'develop' }) });
   assert.equal(res.statusCode, 202);
@@ -108,5 +122,5 @@ async function call(handler, req) { const res = mockRes(); await handler(req, re
   res = await call(statusApi.create(env, mockFetch({ [runsPath]: [200, run('completed', 'failure')], [pullsPath]: [200, []] })), req(q));
   assert.equal(res.json().boardStatus, 'failed');
 
-  console.log('Passed: repo parsing, input validation, passphrase + allowlist gates, workflow dispatch payload, default-branch lookup, GitHub error reporting, and run/PR status mapping.');
+  console.log('Passed: repo parsing, input validation, passphrase + allowlist gates, workflow dispatch payload, dry-run mode, default-branch lookup, GitHub error reporting, and run/PR status mapping.');
 })().catch(e => { console.error(e); process.exit(1); });

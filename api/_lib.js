@@ -7,6 +7,7 @@ const RUN_KEY_RE = /^[a-z0-9]{8,40}$/;
 const BRANCH_RE = /^(?!.*\.\.)(?!\/)(?!.*\/\/)[A-Za-z0-9._\/-]{1,200}(?<![\/.])$/;
 const MAX_BRIEF = 60000;
 const MAX_TITLE = 200;
+const MODES = ['claude', 'dry_run'];
 
 function config(env) {
   const token = env.GITHUB_TOKEN || '';
@@ -101,7 +102,7 @@ function boardStatus(run, pr) {
 }
 
 module.exports = {
-  RUN_KEY_RE, BRANCH_RE, MAX_BRIEF, MAX_TITLE,
+  RUN_KEY_RE, BRANCH_RE, MAX_BRIEF, MAX_TITLE, MODES,
   config, checkPass, parseRepo, isAllowed, newRunKey, agentBranch, runTitle,
   readBody, send, gh, ghError, boardStatus
 };

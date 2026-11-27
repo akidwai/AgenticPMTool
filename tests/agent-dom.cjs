@@ -48,7 +48,8 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   run("document.getElementById('d-criteria').value='Widget books an appointment';document.getElementById('d-objective').value='Build the booking widget';");
   run('startAgentRun()');
   assert.equal(confirmBox().style.display,'block','in-page confirmation shown');
-  assert.match(confirmBox().innerHTML,/Start Claude Code on akidwai\/target-repo/);
+  assert.match(confirmBox().innerHTML,/Start an agent run on akidwai\/target-repo/);
+  assert.match(confirmBox().innerHTML,/Dry run: free pipeline test/);
   // Cancel leaves nothing started.
   run('hideAgentConfirm()');
   assert.equal(confirmBox().style.display,'none');
@@ -64,6 +65,7 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   const sent=JSON.parse(requests[0].opts.body);
   assert.equal(sent.repo,'akidwai/target-repo');
   assert.equal(sent.passphrase,'open sesame');
+  assert.equal(sent.mode,'claude','real run is the default');
   assert.match(sent.brief,/Build the booking widget/);
   assert.match(sent.brief,/Widget books an appointment/);
   assert.equal(cache.get('emr-agent-pass'),'open sesame');
@@ -133,6 +135,23 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   assert.equal(run('w.delivery.agentStatus'),'needs_human');
   assert.match(run('w.delivery.reviewQuestion'),/without changing any files/);
 
+  // Dry run: chosen in the confirmation, sent to the API, labelled on the card and evidence.
+  runReply={status:202,body:{runKey:'dddddddd11112222',repo:'akidwai/target-repo',baseBranch:'main',branch:'hfh-agent/dddddddd11112222',mode:'dry_run',startedAt:new Date().toISOString()}};
+  run(`openModal(); document.getElementById('f-title').value='Dry task'; document.getElementById('d-repo').value='https://github.com/akidwai/target-repo'; document.getElementById('d-reviewer').value=members[0].id; document.getElementById('d-criteria').value='c'; startAgentRun();`);
+  run(`[...document.querySelectorAll('input[name="d-agent-mode"]')].forEach(r=>r.checked=r.value==='dry_run')`);
+  await run('confirmAgentRun()');
+  assert.equal(JSON.parse(requests.filter(r=>r.url==='/api/agent-run').at(-1).opts.body).mode,'dry_run');
+  assert.match(msg(),/Dry run started/);
+  const dry=()=>run("tasks.find(t=>t.title==='Dry task')");
+  assert.equal(dry().delivery.agentRun.mode,'dry_run');
+  assert.equal(dry().delivery.agentOwner,'','dry runs do not claim an AI agent owner');
+  assert.match(doc.getElementById('board-view').innerHTML,/Dry run: Queued/);
+  statusReply={found:true,status:'completed',conclusion:'success',runUrl:'https://github.com/akidwai/target-repo/actions/runs/10',boardStatus:'completed',pr:{url:'https://github.com/akidwai/target-repo/pull/13',number:13,branch:'hfh-agent/dddddddd11112222',sha:'beef',summary:'## Summary\nDry run'}};
+  run('closeModal()');
+  await run('pollAgentRuns(true)');
+  assert.match(dry().delivery.evidence.find(e=>e.type==='pr').text,/dry run \(no AI\)/);
+  assert.equal(dry().delivery.reviewStatus,'pending');
+
   // Bad passphrase is forgotten so the user is asked again.
   runReply={status:401,body:{error:'Incorrect agent run passphrase.'}};
   run(`openModal(); document.getElementById('f-title').value='Second'; document.getElementById('d-repo').value='https://github.com/akidwai/target-repo'; document.getElementById('d-reviewer').value=members[0].id; document.getElementById('d-criteria').value='c';`);
@@ -143,5 +162,5 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   assert.match(msg(),/passphrase was not accepted/);
   assert.equal(run("tasks.find(t=>t.title==='Second').delivery.agentRun"),null);
 
-  console.log('Passed: run guard rails, dispatch payload, queued/running/completed transitions, PR + summary evidence, review inbox handoff, open-modal refresh, escaping, idempotent polling, timeout and no-change paths, and passphrase reset, all without browser pop-ups.');
+  console.log('Passed: run guard rails, dispatch payload, queued/running/completed transitions, PR + summary evidence, review inbox handoff, open-modal refresh, escaping, idempotent polling, timeout and no-change paths, and dry runs, and passphrase reset, all without browser pop-ups.');
 })().catch(e=>{console.error(e);process.exit(1);});
