@@ -165,3 +165,20 @@ Work items can now launch a real agent run instead of only copying a brief.
 - Vercel functions gated by shared passphrase + repo allowlist; zero npm dependencies
 
 **Verification:** all four test suites pass; UI checked in Chromium with no page errors. Not yet exercised against live GitHub/Vercel (needs env vars and the workflow in a target repo).
+
+---
+
+## 2026-11-27 - Per-project modules, Markdown task import, in-page agent confirmation
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+**Files added:** `project_modules.sql`, `tests/modules-import-dom.cjs`
+**Files changed:** `healthforcehub-pm.html`, `tests/agent-dom.cjs`, `AGENTS.md`, `.brain/ARCHITECTURE.md`
+
+**What changed:**
+- Project cards list their modules with task counts and an "Edit modules" link; the project modal has a module editor (add, rename, remove, with task updates)
+- Task form module list, module filter and analytics follow the selected or active project; module names are escaped in the list view
+- "Import .md" header button: file or pasted Markdown, preview table with warnings, default project, duplicate skipping, template download
+- Run Agent uses an in-page confirmation and passphrase field instead of confirm()/prompt()
+
+**Verification:** five test suites pass; UI checked in Chromium (project cards, module editor, import preview, agent confirmation) with no page errors or native dialogs. `project_modules.sql` still needs to be applied to the live Supabase project.

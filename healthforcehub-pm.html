@@ -70,6 +70,7 @@
   .project-card-actions{display:flex;gap:6px;opacity:0;transition:opacity .2s;}
   .project-card:hover .project-card-actions{opacity:1;}
   .project-name{font-size:1rem;font-weight:700;margin-bottom:4px;line-height:1.3;}
+  .project-modules{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 12px}.module-chip{background:var(--surface2);border:1px solid var(--border);border-radius:999px;padding:3px 9px;font-size:.72rem}.module-chip b{color:var(--muted);font-weight:600;margin-left:2px}.module-empty{font-size:.74rem;color:var(--muted)}.module-edit{background:none;border:none;color:var(--accent);font-size:.74rem;font-weight:600;cursor:pointer;padding:2px 4px}.module-row-edit{display:flex;gap:8px;align-items:center;margin-bottom:6px}.module-row-edit input{flex:1}.module-row-edit .delivery-muted{white-space:nowrap}.module-row-edit.removed span:first-child{flex:1;text-decoration:line-through;color:var(--muted)}
   .project-desc{font-size:.8rem;color:var(--muted);line-height:1.5;margin-bottom:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.4em;}
   .project-meta{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;}
   .project-status-badge{font-size:.68rem;padding:2px 9px;border-radius:10px;font-weight:700;}
@@ -317,9 +318,6 @@
   </select>
   <select class="filter" id="filter-module" onchange="renderAll()">
     <option value="">All Modules</option>
-    <option>Patient Registration</option><option>Appointments</option><option>Clinical Notes</option>
-    <option>Prescriptions</option><option>Billing &amp; Claims</option><option>Lab Results</option>
-    <option>Reporting</option><option>Admin &amp; Settings</option><option>Security &amp; Auth</option><option>Integrations</option>
   </select>
   <select class="filter" id="filter-priority" onchange="renderAll()">
     <option value="">All Priorities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option>
@@ -380,8 +378,8 @@
       <div class="form-group"><label>Description</label><textarea id="f-desc" placeholder="Describe what needs to be done..."></textarea></div>
       <div class="form-row">
         <div class="form-group"><label>Project</label><select id="f-project"><option value="">— No Project —</option></select></div>
-        <div class="form-group"><label>Module *</label>
-          <select id="f-module"><option>Patient Registration</option><option>Appointments</option><option>Clinical Notes</option><option>Prescriptions</option><option>Billing &amp; Claims</option><option>Lab Results</option><option>Reporting</option><option>Admin &amp; Settings</option><option>Security &amp; Auth</option><option>Integrations</option></select>
+        <div class="form-group"><label for="f-module">Module</label>
+          <select id="f-module"><option value="">— No module —</option></select>
         </div>
       </div>
       <div class="form-row">
@@ -557,6 +555,10 @@
           </div>
         </div>
       </div>
+      <div class="form-group" id="p-modules-group"><label>Modules</label><div id="p-modules"></div>
+        <div style="display:flex;gap:8px;margin-top:6px"><input type="text" id="p-module-new" placeholder="Add a module, e.g. Rewards Engine" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();addModuleRow();}"><button type="button" class="btn btn-secondary btn-sm" onclick="addModuleRow()">+ Add</button></div>
+        <p class="delivery-muted" style="margin-top:6px">Renaming a module updates its tasks. Removing one leaves its tasks with no module.</p>
+        <p id="p-module-error" role="alert" style="display:none;color:var(--red);font-size:.8rem;margin-top:6px"></p></div>
       <div class="form-group"><label>Notes</label><textarea id="p-notes" placeholder="Links, resources, or any additional context..."></textarea></div>
     </div>
     <div class="modal-footer">
@@ -793,12 +795,12 @@ function fromDbMember(r){
 function toDbProject(p){
   return {id:p.id,name:p.name,description:p.desc||null,color:p.color||'#4f8ef7',
     icon:p.icon||null,status:p.status||'active',start_date:p.start||null,
-    end_date:p.end||null,owner:p.owner||null,notes:p.notes||null};
+    end_date:p.end||null,owner:p.owner||null,notes:p.notes||null,...(projectModulesCloudReady?{modules:projectModules(p)}:{})};
 }
 function fromDbProject(r){
   return {id:r.id,name:r.name,desc:r.description||'',color:r.color||'#4f8ef7',
     icon:r.icon||'',status:r.status||'active',start:r.start_date||'',
-    end:r.end_date||'',owner:r.owner||'',notes:r.notes||''};
+    end:r.end_date||'',owner:r.owner||'',notes:r.notes||'',modules:Array.isArray(r.modules)?uniqueNames(r.modules):undefined};
 }
 /* -- DB STATUS -- */
 function setDbStatus(mode,label){
@@ -838,6 +840,7 @@ function saveMembers(){
       .then(({error})=>{if(error)console.error('save members:',error);});
 }
 function saveProjects(){
+  persistLocalModules();
   localStorage.setItem(STORAGE_KEYS.projects,JSON.stringify(projects));
   if(sbMode==='cloud')
     sb.from('projects').upsert(projects.map(toDbProject),{onConflict:'id'})
@@ -884,6 +887,7 @@ async function loadData(){
   try{
     sb=supabase.createClient(SB_URL,SB_KEY);
     await loadDeliveryCloud();
+    await probeProjectModules();
     const [tr,mr,pr]=await Promise.all([
       sb.from('tasks').select('*'),
       sb.from('members').select('*'),
@@ -961,7 +965,7 @@ document.getElementById('projects-view').style.display='block';
 
 /* ── RENDER ALL ── */
 function renderAll(){
-  populateProjectFilter(); populateSprintFilter(); populateAssigneeFilter();
+  populateProjectFilter(); populateModuleFilter(); populateSprintFilter(); populateAssigneeFilter();
   populateAssigneeSelect(); populateProjectSelect(); populateOwnerSelect();
   updateActiveProjectPill();
   renderProjects(); renderBoard(); renderList(); renderStats(); renderTeam();
@@ -1094,6 +1098,7 @@ function renderProjects(){
         </div>
         <div class="project-name">${p.name}</div>
         <div class="project-desc">${p.desc||'<span style="opacity:.4">No description</span>'}</div>
+        ${projectModuleChips(p)}
         <div class="project-meta">
           <span class="project-status-badge ${PS_MAP[p.status]||'ps-archived'}">${PS_LBL[p.status]||p.status}</span>
           ${p.owner?`<span style="font-size:.75rem;color:var(--muted)">👤 ${p.owner}</span>`:''}
@@ -1132,7 +1137,7 @@ function buildProjectColorPicker(){
 }
 function selectProjectColor(c){ selProjectColor=c; buildProjectColorPicker(); }
 
-function openProjectModal(id){
+function openProjectModal(id,focus){
   editProjectId=id||null;
   const p=id?projects.find(p=>p.id===id):null;
   selProjectColor=p?.color||PROJECT_COLORS[Math.floor(Math.random()*PROJECT_COLORS.length)];
@@ -1148,12 +1153,17 @@ function openProjectModal(id){
   buildProjectColorPicker();
   populateOwnerSelect();
   document.getElementById('p-owner').value=p?.owner||'';
+  fillModuleEditor(p);document.getElementById('p-module-error').style.display='none';
   document.getElementById('project-overlay').classList.add('open');
+  if(focus==='modules'){document.getElementById('p-modules-group').scrollIntoView({block:'center'});document.getElementById('p-module-new').focus();}
 }
 function closeProjectModal(){ document.getElementById('project-overlay').classList.remove('open'); editProjectId=null; }
 function saveProject(){
   const name=document.getElementById('p-name').value.trim();
   if(!name){alert('Project name is required.');return;}
+  const modChanges=readModuleEditor(),modErr=document.getElementById('p-module-error');
+  if(typeof modChanges==='string'){modErr.textContent=modChanges;modErr.style.display='block';return;}
+  modErr.style.display='none';
   const data={
     id: editProjectId||('proj-'+uid()),
     name, color: selProjectColor,
@@ -1164,9 +1174,11 @@ function saveProject(){
     end:    document.getElementById('p-end').value,
     owner:  document.getElementById('p-owner').value,
     notes:  document.getElementById('p-notes').value.trim(),
+    modules:modChanges.modules,
   };
   if(editProjectId){ const i=projects.findIndex(p=>p.id===editProjectId); if(i>-1)projects[i]=data; }
   else projects.push(data);
+  if(applyModuleChanges(data.id,modChanges))save();
   saveProjects(); closeProjectModal(); renderAll();
 }
 function deleteProject(){
@@ -1254,7 +1266,7 @@ function renderList(){
     const sp=sps.find(s=>s.id===t.sprintId);
     return `<tr onclick="openModal('${t.id}')">
       <td><strong>${safe(t.title)}</strong></td>
-      <td style="color:var(--muted)">${t.module}</td>
+      <td style="color:var(--muted)">${safe(t.module||'—')}</td>
       <td><span class="tag status-${t.status}">${STAT_LBL[t.status]}</span></td>
       <td><span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span></td>
       <td style="text-align:center">${t.storyPoints?`<span class="sp-badge">${t.storyPoints}</span>`:'<span style="color:var(--border)">—</span>'}</td>
@@ -1286,10 +1298,10 @@ function renderStats(){
     {l:'Team Members',       v:members.length,     s:'active contributors',      c:'#f472b6'},
   ].map(s=>`<div class="stat-card"><div class="stat-label">${s.l}</div><div class="stat-value" style="color:${s.c}">${s.v}</div><div class="stat-sub">${s.s}</div></div>`).join('');
 
-  document.getElementById('module-bars').innerHTML=MODULES.map((mod,i)=>{
+  document.getElementById('module-bars').innerHTML=(viewModuleNames().length?'':'<div style="color:var(--muted);font-size:.85rem">No modules yet. Add them from a project card.</div>')+viewModuleNames().map((mod,i)=>{
     const mt=all.filter(t=>t.module===mod);
     const p=mt.length?Math.round(mt.reduce((a,t)=>a+(t.progress||0),0)/mt.length):0;
-    return `<div class="module-row"><div class="module-name">${mod}</div><div class="module-bar"><div class="module-fill" style="width:${p}%;background:${MOD_CLR[i]}"></div></div><div class="module-pct">${p}%</div></div>`;
+    return `<div class="module-row"><div class="module-name">${safe(mod)}</div><div class="module-bar"><div class="module-fill" style="width:${p}%;background:${MOD_CLR[i%MOD_CLR.length]}"></div></div><div class="module-pct">${p}%</div></div>`;
   }).join('');
 
   if(!members.length){document.getElementById('analytics-vel').innerHTML='<div style="color:var(--muted);font-size:.85rem">Add team members to see velocity.</div>';return;}
@@ -1492,7 +1504,6 @@ function openModal(id){
   document.getElementById('modal-title-text').textContent=t?'✏️ Edit Task':'➕ New Task';
   document.getElementById('f-title').value   =t?.title||'';
   document.getElementById('f-desc').value    =t?.desc||'';
-  document.getElementById('f-module').value  =t?.module||'Patient Registration';
   document.getElementById('f-status').value  =t?.status||'backlog';
   document.getElementById('f-priority').value=t?.priority||'Medium';
   document.getElementById('f-due').value     =t?.due||'';
@@ -1503,6 +1514,7 @@ function openModal(id){
   populateProjectSelect();
   const psel=document.getElementById('f-project');
   psel.value=t?.projectId||activeProjectId||'';
+  populateModuleSelect(t?.module||'');
   populateAssigneeSelect();
   const asel=document.getElementById('f-assignee');
   if(t?.assignee){const ex=[...asel.options].some(o=>o.value===t.assignee);if(!ex){const o=document.createElement('option');o.value=o.textContent=t.assignee;asel.appendChild(o);}asel.value=t.assignee;}
@@ -1884,12 +1896,12 @@ function installDeliveryUI(){
     <div class="form-row"><div class="form-group"><label for="d-reviewer">Human reviewer</label><select id="d-reviewer"></select></div>${deliveryField('Executing agent','d-agent','text','placeholder="Agent or session name"')}</div>
     <div class="form-group"><label for="d-agent-status">Agent execution status</label><select id="d-agent-status"><option value="not_requested">Not requested</option><option value="queued">Queued</option><option value="running">Running</option><option value="needs_human">Needs human</option><option value="completed">Completed</option><option value="failed">Failed</option></select></div>
     <p class="delivery-muted">Assignee above is the accountable human owner. Agent status updates automatically for GitHub agent runs started from this board; otherwise record it here.</p></div></details>
-    <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<div class="form-group"><label for="d-base-branch">Agent base branch</label><input id="d-base-branch" type="text" placeholder="Repository default branch"></div><div class="delivery-actions"><button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><button type="button" class="btn btn-primary" id="d-run-agent" onclick="startAgentRun()">Run Agent on GitHub</button></div><div id="d-agent-run" class="delivery-muted"></div><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
+    <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<div class="form-group"><label for="d-base-branch">Agent base branch</label><input id="d-base-branch" type="text" placeholder="Repository default branch"></div><div class="delivery-actions"><button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><button type="button" class="btn btn-primary" id="d-run-agent" onclick="startAgentRun()">Run Agent on GitHub</button></div><div id="d-agent-run" class="delivery-muted"></div><div id="d-agent-confirm" class="delivery-panel" style="display:none"></div><div id="d-agent-msg" role="status" class="delivery-muted" style="display:none"></div><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
     <details class="delivery-details"><summary>GitHub and completion evidence</summary><div class="delivery-form">${deliveryField('Repository URL','d-repo','url')}${deliveryField('Branch','d-branch','text')}${deliveryField('Commit SHA','d-commit','text')}${deliveryField('Pull request URL','d-pr','url')}<p class="delivery-muted">Links are recorded manually; CI status is not automatically verified.</p><div id="d-evidence-list"></div><div class="form-row"><div class="form-group"><label for="d-evidence-type">Evidence type</label><select id="d-evidence-type"><option value="test">Test result</option><option value="screenshot">Screenshot link</option><option value="pr">Pull request</option><option value="note">Verification note</option></select></div>${deliveryField('Evidence description','d-evidence-text','text')}</div>${deliveryField('Evidence URL (optional)','d-evidence-url','url')}<button type="button" class="btn btn-secondary" onclick="addEvidence()">Add Evidence</button></div></details>
     <details class="delivery-details" open><summary>Human review</summary><div class="delivery-form"><div id="d-review-summary" class="delivery-muted"></div><div class="form-group"><label for="d-review-kind">Request type</label><select id="d-review-kind"><option value="implementation">Completed implementation</option><option value="plan">Proposed plan</option><option value="question">Question or decision</option></select></div>${deliveryField('Question or review context','d-question')}<button type="button" class="btn btn-secondary" onclick="submitWorkReview()">Save and Request Review</button></div></details>`;
   document.querySelector('#task-overlay .modal-body').appendChild(section);
   const links=document.createElement('p');links.id='d-github-links';links.className='delivery-muted';section.appendChild(links);
-  document.getElementById('f-project').addEventListener('change',()=>refreshParentOptions());
+  document.getElementById('f-project').addEventListener('change',()=>{refreshParentOptions();populateModuleSelect();});
   const modal=document.createElement('div');modal.id='stakeholder-overlay';modal.className='overlay';modal.onclick=closeOnOverlay;
   modal.innerHTML=`<div class="modal"><div class="modal-header"><h2 id="stakeholder-title" class="modal-title">Stakeholder</h2><button class="modal-close" onclick="closeStakeholder()">Close</button></div><div class="modal-body">${deliveryField('Name *','s-name','text')}${deliveryField('Role / involvement','s-role','text')}${deliveryField('Email','s-email','email')}${deliveryField('Organization','s-org','text')}${deliveryField('Notes','s-notes')}<fieldset style="border:1px solid var(--border);padding:12px"><legend>Projects (select one or more)</legend><div id="s-projects"></div></fieldset></div><div class="modal-footer"><button class="btn btn-danger" id="s-delete" onclick="deleteStakeholder()">Remove</button><button class="btn btn-primary" onclick="saveStakeholder()">Save Stakeholder</button></div></div>`;
   document.body.appendChild(modal);
@@ -1906,7 +1918,7 @@ function fillDeliveryForm(task){
   document.getElementById('d-review-summary').textContent=`Review: ${d.reviewStatus}${d.approval?' | Signed off by '+d.approval.name:''}${d.reviewNotes?' | '+d.reviewNotes:''}`;
   document.getElementById('d-github-links').innerHTML=[['Repository',d.repoUrl],['Pull Request',d.prUrl]].filter(([,url])=>url&&httpUrl(url)).map(([label,url])=>`<a href="${safe(url)}" target="_blank" rel="noopener noreferrer">Open ${label}</a>`).join(' | ');
   document.getElementById('d-brief-output').style.display='none';
-  renderAgentRunPanel(task);
+  renderAgentRunPanel(task);hideAgentConfirm();agentMsg('');
   ['d-evidence-text','d-evidence-url'].forEach(id=>document.getElementById(id).value='');
   renderEvidence();
 }
@@ -2018,6 +2030,250 @@ async function loadDeliveryCloud(){
   stakeholders=[...byId.values()];persistJSON('emr-stakeholders',stakeholders);
   deliveryNotice('');
 }
+/* Project modules: each project owns an editable list of module names.
+   Stored on projects.modules (jsonb) once project_modules.sql is applied; until then kept per device. */
+const PROJECT_MODULES_KEY='emr-project-modules';
+let projectModulesCloudReady=false;
+let moduleBuffer=[];
+function uniqueNames(list){const seen=new Set(),out=[];for(const raw of list){const n=String(raw||'').trim();if(n&&!seen.has(n.toLowerCase())){seen.add(n.toLowerCase());out.push(n);}}return out;}
+function localModuleMap(){try{return JSON.parse(localStorage.getItem(PROJECT_MODULES_KEY)||'{}')||{};}catch{return {};}}
+// Only lists someone actually set (user edit, cloud or import) are kept; derived lists stay live.
+function persistLocalModules(){const map=localModuleMap(),ids=new Set(projects.map(p=>p.id));for(const id of Object.keys(map))if(!ids.has(id))delete map[id];for(const p of projects)if(Array.isArray(p.modules))map[p.id]=p.modules;localStorage.setItem(PROJECT_MODULES_KEY,JSON.stringify(map));}
+// A project's modules: its saved list, else the device copy, else the modules its tasks already use.
+function projectModules(p){
+  if(!p)return [];
+  if(Array.isArray(p.modules))return p.modules;
+  const local=localModuleMap()[p.id];
+  return Array.isArray(local)?uniqueNames(local):uniqueNames(tasks.filter(t=>t.projectId===p.id).map(t=>t.module));
+}
+function allModuleNames(){return uniqueNames([...projects.flatMap(projectModules),...tasks.map(t=>t.module)]);}
+function viewModuleNames(){const p=projects.find(p=>p.id===activeProjectId);return p?projectModules(p):allModuleNames();}
+function moduleOptions(names,selected,emptyLabel){
+  const list=[...names];if(selected&&!list.includes(selected))list.push(selected);
+  return `<option value="">${emptyLabel}</option>`+list.map(n=>`<option value="${safe(n)}"${n===selected?' selected':''}>${safe(n)}${names.includes(n)?'':' (not in project)'}</option>`).join('');
+}
+function populateModuleSelect(selected){
+  const sel=document.getElementById('f-module');if(!sel)return;
+  const cur=selected===undefined?sel.value:selected;
+  const p=projects.find(p=>p.id===document.getElementById('f-project').value);
+  sel.innerHTML=moduleOptions(p?projectModules(p):allModuleNames(),cur,'— No module —');
+  sel.value=cur||'';
+}
+function populateModuleFilter(){
+  const sel=document.getElementById('filter-module');if(!sel)return;
+  const cur=sel.value,names=viewModuleNames();
+  sel.innerHTML=moduleOptions(names,'', 'All Modules');
+  sel.value=names.includes(cur)?cur:'';
+}
+async function probeProjectModules(){
+  const {error}=await sb.from('projects').select('modules').limit(1);
+  projectModulesCloudReady=!error;
+  if(!projectModulesCloudReady)deliveryNotice('Project module lists are saved on this device only. Apply project_modules.sql in Supabase to share them with the team.');
+}
+function projectModuleChips(p){
+  const mods=projectModules(p),pt=tasks.filter(t=>t.projectId===p.id);
+  return `<div class="project-modules">${mods.length?mods.map(m=>`<span class="module-chip" title="${pt.filter(t=>t.module===m).length} task(s)">${safe(m)} <b>${pt.filter(t=>t.module===m).length}</b></span>`).join(''):'<span class="module-empty">No modules yet</span>'}<button class="module-edit" onclick="event.stopPropagation();openProjectModal('${safe(p.id)}','modules')">Edit modules</button></div>`;
+}
+/* Project modal: module editor */
+function fillModuleEditor(p){moduleBuffer=(p?projectModules(p):[]).map(n=>({orig:n,name:n,removed:false}));document.getElementById('p-module-new').value='';renderModuleEditor();}
+function moduleUsage(name){return editProjectId&&name?tasks.filter(t=>t.projectId===editProjectId&&t.module===name).length:0;}
+function renderModuleEditor(){
+  const el=document.getElementById('p-modules');
+  el.innerHTML=moduleBuffer.map((m,i)=>{const used=moduleUsage(m.orig);
+    return m.removed
+      ?`<div class="module-row-edit removed"><span>${safe(m.orig)}</span><span class="delivery-muted">${used?used+' task(s) will be set to No module':'Will be removed'}</span><button type="button" class="btn btn-secondary btn-sm" onclick="moduleBuffer[${i}].removed=false;renderModuleEditor()">Undo</button></div>`
+      :`<div class="module-row-edit"><input type="text" value="${safe(m.name)}" aria-label="Module name" oninput="moduleBuffer[${i}].name=this.value"><span class="delivery-muted">${used} task(s)</span><button type="button" class="btn btn-secondary btn-sm" aria-label="Remove ${safe(m.name)}" onclick="removeModuleRow(${i})">Remove</button></div>`;}).join('')||'<p class="delivery-muted">No modules yet. Add the areas of work for this project.</p>';
+}
+function addModuleRow(){const inp=document.getElementById('p-module-new'),name=inp.value.trim();if(!name)return;if(moduleBuffer.some(m=>!m.removed&&m.name.trim().toLowerCase()===name.toLowerCase())){inp.select();return;}moduleBuffer.push({orig:null,name,removed:false});inp.value='';renderModuleEditor();inp.focus();}
+function removeModuleRow(i){if(moduleBuffer[i].orig)moduleBuffer[i].removed=true;else moduleBuffer.splice(i,1);renderModuleEditor();}
+// Validates the editor and returns {modules, renames, removals} or an error string.
+function readModuleEditor(){
+  const kept=moduleBuffer.filter(m=>!m.removed).map(m=>({...m,name:m.name.trim()}));
+  if(kept.some(m=>!m.name))return 'Module names cannot be empty. Remove the empty row or give it a name.';
+  const names=kept.map(m=>m.name.toLowerCase());
+  if(new Set(names).size!==names.length)return 'Two modules have the same name.';
+  return {modules:kept.map(m=>m.name),renames:kept.filter(m=>m.orig&&m.orig!==m.name).map(m=>[m.orig,m.name]),removals:moduleBuffer.filter(m=>m.removed).map(m=>m.orig)};
+}
+// Applies renames/removals to the project's tasks. Returns the number of tasks changed.
+function applyModuleChanges(projectId,changes){
+  let n=0;
+  for(const t of tasks){
+    if(t.projectId!==projectId||!t.module)continue;
+    const before=t.module,rename=changes.renames.find(([from])=>from===before);
+    if(rename)t.module=rename[1];else if(changes.removals.includes(before))t.module='';
+    if(t.module!==before){n++;markDeliveryPending(t);recordEvent('task',t.id,'module_changed',{module:before},{module:t.module},{projectId});}
+  }
+  return n;
+}
+/* Markdown task import: parse a .md file into tasks, preview, then create them. */
+const TASK_MD_TEMPLATE=`# Project: LoyaltyFlow App
+
+## Module: Rewards Engine
+
+- [ ] Quick task with just a title
+- [ ] Quick task with options !High @Asif_Kidwai 3pts due:2026-12-15
+
+### Points ledger table
+- Priority: High
+- Status: Ready
+- Assignee: Asif Kidwai
+- Points: 5
+- Due: 2026-12-15
+- Type: Story
+- Acceptance:
+  - Every earn and burn event is stored
+  - Balance view sums the ledger correctly
+
+Any other text in a ### task becomes its description.
+
+## Module: Member App
+
+### Show points balance on home screen
+- Priority: Medium
+- Points: 3
+`;
+const MD_FIELD_KEYS={priority:'priority',assignee:'assignee',owner:'assignee',points:'points','story points':'points',sp:'points',estimate:'points',status:'status',due:'due','due date':'due',module:'module',type:'type',description:'desc',desc:'desc',notes:'notes',acceptance:'criteria','acceptance criteria':'criteria',criteria:'criteria',objective:'objective',files:'files'};
+const MD_STATUS={backlog:'backlog',todo:'backlog','to do':'backlog',requested:'feature',feature:'feature','features requested':'feature','feature requested':'feature',ready:'ready','ready for dev':'ready','ready for development':'ready','in progress':'inprogress',inprogress:'inprogress',doing:'inprogress',wip:'inprogress',testing:'testing',qa:'testing',review:'testing','in review':'testing',done:'done',complete:'done',completed:'done'};
+const MD_PRIORITY={low:'Low',p3:'Low',medium:'Medium',med:'Medium',normal:'Medium',p2:'Medium',high:'High',p1:'High',critical:'Critical',urgent:'Critical',p0:'Critical'};
+const MD_TYPES={epic:'epic',feature:'feature',story:'story','user story':'story',task:'task'};
+// Pure parser: no DOM, no global state. Returns raw items + per-item warnings.
+function parseTaskMarkdown(text){
+  const items=[],warnings=[];let project='',module='',cur=null,listKey='';
+  const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');
+  const finish=()=>{cur=null;listKey='';};
+  const newItem=(title,line,extra={})=>({title:title.trim(),project,module,fields:{},desc:[],criteria:[],line,...extra});
+  lines.forEach((raw,i)=>{
+    const line=i+1,trimmed=raw.trim();let m;
+    if(!trimmed)return;
+    if((m=trimmed.match(/^#\s+(.*)$/))){finish();const h=m[1].trim();const pm=h.match(/^project\s*:\s*(.+)$/i);if(pm){project=pm[1].trim();module='';}return;}
+    if((m=trimmed.match(/^##\s+(.*)$/))){finish();module=m[1].replace(/^module\s*:\s*/i,'').trim();return;}
+    if((m=trimmed.match(/^#{3,6}\s+(.*)$/))){const title=m[1].replace(/^task\s*:\s*/i,'').trim();if(!title){warnings.push(`Line ${line}: empty task heading skipped.`);finish();return;}cur=newItem(title,line,{kind:'block'});items.push(cur);listKey='';return;}
+    const bullet=raw.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/);
+    if(cur&&cur.kind==='block'){
+      const body=bullet?bullet[2]:trimmed;
+      const fm=body.match(/^\*{0,2}([A-Za-z ]{1,25}?)\*{0,2}\s*:\s*(.*)$/);
+      const key=fm&&MD_FIELD_KEYS[fm[1].trim().toLowerCase()];
+      if(key){listKey='';const val=fm[2].trim();if(['criteria','desc','notes'].includes(key)&&!val){listKey=key;return;}if(key==='criteria')cur.criteria.push(val);else if(key==='desc')cur.desc.push(val);else cur.fields[key]=val;return;}
+      if(listKey&&bullet&&bullet[1].length>0){const v=bullet[2].replace(/^\[[ xX]\]\s*/,'').trim();if(listKey==='criteria')cur.criteria.push(v);else if(listKey==='desc')cur.desc.push(v);else cur.fields.notes=(cur.fields.notes?cur.fields.notes+'\n':'')+v;return;}
+      listKey='';cur.desc.push(bullet?'- '+bullet[2]:trimmed);return;
+    }
+    if(bullet){
+      let body=bullet[2],done=false;const cb=body.match(/^\[([ xX])\]\s*(.*)$/);if(cb){done=cb[1].toLowerCase()==='x';body=cb[2];}
+      const item=newItem('',line,{kind:'quick'});
+      body=body.replace(/(^|\s)!(low|medium|med|high|critical|urgent|p[0-3])\b/i,(_,s,v)=>{item.fields.priority=v;return s;})
+        .replace(/(^|\s)@([\w.'-]+(?:_[\w.'-]+)*)/,(_,s,v)=>{item.fields.assignee=v.replace(/_/g,' ');return s;})
+        .replace(/(^|\s)(\d{1,3})\s*(?:pts?|points?|sp)\b/i,(_,s,v)=>{item.fields.points=v;return s;})
+        .replace(/(^|\s)due:\s*(\S+)/i,(_,s,v)=>{item.fields.due=v;return s;});
+      item.title=body.replace(/\s+/g,' ').trim();
+      if(done)item.fields.status='done';
+      if(!item.title){warnings.push(`Line ${line}: bullet without a title skipped.`);return;}
+      items.push(item);return;
+    }
+    warnings.push(`Line ${line}: text outside a task was ignored ("${trimmed.slice(0,40)}${trimmed.length>40?'...':''}").`);
+  });
+  return {items,warnings};
+}
+// Resolves parsed items against current projects/members/tasks into importable rows.
+function planTaskImport(parsed,opts={}){
+  const defaultProject=projects.find(p=>p.id===opts.defaultProjectId);
+  const byName=n=>projects.find(p=>p.name.trim().toLowerCase()===n.trim().toLowerCase());
+  const newProjects=new Map(),newModules=new Map(),seen=new Set();
+  const rows=parsed.items.map(it=>{
+    const w=[],f=it.fields;let projectId='',projectName='',isNewProject=false;
+    if(it.project){const p=byName(it.project);if(p){projectId=p.id;projectName=p.name;}else{projectName=it.project;isNewProject=true;newProjects.set(it.project.toLowerCase(),it.project);}}
+    else if(defaultProject){projectId=defaultProject.id;projectName=defaultProject.name;}
+    const module=(f.module||it.module||'').trim();
+    if(module&&projectName){const known=projectId?projectModules(projects.find(p=>p.id===projectId)):[];if(!known.some(m=>m.toLowerCase()===module.toLowerCase())){const k=projectName.toLowerCase();if(!newModules.has(k))newModules.set(k,{projectName,names:[]});const e=newModules.get(k);if(!e.names.some(n=>n.toLowerCase()===module.toLowerCase()))e.names.push(module);}}
+    let priority='Medium';if(f.priority){priority=MD_PRIORITY[f.priority.toLowerCase()]||'Medium';if(!MD_PRIORITY[f.priority.toLowerCase()])w.push(`Unknown priority "${f.priority}", using Medium.`);}
+    let status='backlog';if(f.status){const s=MD_STATUS[f.status.toLowerCase().replace(/\s+/g,' ')];if(!s)w.push(`Unknown status "${f.status}", using Backlog.`);else status=s;}
+    if(status==='done'){status='testing';w.push('Marked done: imported as Testing, since Done needs reviewer sign-off.');}
+    let assignee='';if(f.assignee){const a=f.assignee.trim().toLowerCase();const exact=members.find(m=>m.name.toLowerCase()===a);const first=members.filter(m=>m.name.toLowerCase().split(/\s+/)[0]===a);if(exact)assignee=exact.name;else if(first.length===1)assignee=first[0].name;else w.push(`No team member matches "${f.assignee}", left unassigned.`);}
+    let points=0;if(f.points){const n=parseInt(f.points,10);if(Number.isFinite(n)&&n>=0&&n<=100)points=n;else w.push(`Points "${f.points}" is not a number from 0 to 100.`);}
+    let due='';if(f.due){const ok=/^\d{4}-\d{2}-\d{2}$/.test(f.due)&&!isNaN(Date.parse(f.due+'T00:00:00Z'))&&new Date(f.due+'T00:00:00Z').toISOString().slice(0,10)===f.due;if(ok)due=f.due;else w.push(`Due date "${f.due}" must look like 2026-12-15.`);}
+    let type='task';if(f.type){type=MD_TYPES[f.type.toLowerCase()]||'task';if(!MD_TYPES[f.type.toLowerCase()])w.push(`Unknown type "${f.type}", using Task.`);}
+    if(type!=='task'&&!projectName){type='task';w.push('Epics, features and stories need a project, imported as Task.');}
+    const key=(projectName.toLowerCase())+'|'+it.title.toLowerCase();
+    const duplicate=tasks.some(t=>t.title.trim().toLowerCase()===it.title.toLowerCase()&&(t.projectId||'')===(projectId||''))&&!isNewProject;
+    const repeated=seen.has(key);seen.add(key);
+    if(repeated)w.push('Same title appears earlier in this file.');
+    if(it.title.length>200)w.push('Title is longer than 200 characters.');
+    return {line:it.line,title:it.title.slice(0,200),desc:it.desc.join('\n').trim(),projectId,projectName,isNewProject,module,priority,status,assignee,storyPoints:points,due,type,criteria:it.criteria.join('\n'),objective:f.objective||'',files:f.files||'',notes:f.notes||'',duplicate,skip:(duplicate&&opts.skipDuplicates!==false)||repeated,warnings:w};
+  });
+  return {rows,newProjects:[...newProjects.values()],newModules:[...newModules.values()],warnings:parsed.warnings};
+}
+// Creates projects, modules and tasks from a plan. Returns counts.
+function applyTaskImport(plan,source='markdown'){
+  const created=[],projectIds=new Map(projects.map(p=>[p.name.trim().toLowerCase(),p.id]));
+  let projectsCreated=0;
+  for(const name of plan.newProjects){if(projectIds.has(name.toLowerCase()))continue;const p={id:'proj-'+uid(),name,color:PROJECT_COLORS[projects.length%PROJECT_COLORS.length],desc:'',status:'active',icon:'📋',start:'',end:'',owner:'',notes:'Created by Markdown import.',modules:[]};projects.push(p);projectIds.set(name.toLowerCase(),p.id);projectsCreated++;}
+  for(const {projectName,names} of plan.newModules){const p=projects.find(p=>p.id===projectIds.get(projectName.toLowerCase()));if(p)p.modules=uniqueNames([...projectModules(p),...names]);}
+  const skipped=[];
+  for(const r of plan.rows){
+    if(r.skip){skipped.push(r);continue;}
+    const projectId=r.projectId||(r.projectName?projectIds.get(r.projectName.toLowerCase()):'')||'';
+    const p=projects.find(p=>p.id===projectId);
+    const module=r.module&&p?(projectModules(p).find(m=>m.toLowerCase()===r.module.toLowerCase())||r.module):r.module;
+    const t=normalizeTask({id:uid(),title:r.title,desc:r.desc,module,status:r.status,priority:r.priority,assignee:r.assignee,due:r.due,progress:0,storyPoints:r.storyPoints,sprintId:'',projectId,notes:r.notes,blockedBy:[],comments:[],delivery:{...defaultDelivery(),type:r.type,criteria:r.criteria,objective:r.objective,files:r.files}});
+    const issue=validateWorkItem(t);if(issue){skipped.push({...r,warnings:[...r.warnings,issue]});continue;}
+    tasks.push(t);markDeliveryPending(t);recordEvent('task',t.id,'imported',null,t,{source});created.push(t);
+  }
+  if(created.length)save();
+  if(created.length||projectsCreated||plan.newModules.length)saveProjects();
+  return {created,skipped,projectsCreated};
+}
+/* Import modal */
+let importPlan=null,importText='',importFileName='';
+function installImportUI(){
+  const css=document.createElement('style');css.textContent='#import-preview .list-table th{position:static;padding:6px 8px;font-size:.7rem}#import-preview .list-table td{padding:6px 8px;font-size:.8rem;vertical-align:top}#import-md-btn{margin-right:8px}';document.head.appendChild(css);
+  const btn=document.createElement('button');btn.className='btn btn-secondary';btn.id='import-md-btn';btn.textContent='Import .md';btn.onclick=()=>openImportModal();
+  document.getElementById('new-task-btn').before(btn);
+  const modal=document.createElement('div');modal.id='import-overlay';modal.className='overlay';modal.onclick=closeOnOverlay;
+  modal.innerHTML=`<div class="modal" style="width:860px;max-width:96vw"><div class="modal-header"><div class="modal-title">Import tasks from Markdown</div><button class="modal-close" onclick="closeImportModal()" aria-label="Close">✕</button></div>
+  <div class="modal-body">
+    <div class="delivery-row" style="align-items:flex-end"><div class="form-group" style="flex:1"><label for="import-file">Markdown file (.md)</label><input type="file" id="import-file" accept=".md,.markdown,.txt,text/markdown,text/plain" onchange="readImportFile(this.files[0])"></div><button type="button" class="btn btn-secondary btn-sm" onclick="downloadImportTemplate()">Download template</button></div>
+    <details class="delivery-details" style="margin:6px 0 12px"><summary>Or paste Markdown</summary><textarea id="import-paste" rows="8" placeholder="# Project: ...&#10;## Module: ...&#10;- [ ] Task title"></textarea><button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="importText=document.getElementById('import-paste').value;importFileName='pasted text';refreshImportPreview()">Preview pasted text</button></details>
+    <div class="form-row"><div class="form-group"><label for="import-default-project">Tasks without a "# Project:" heading go to</label><select id="import-default-project" onchange="refreshImportPreview()"></select></div><div class="form-group" style="justify-content:flex-end"><label class="delivery-check"><input type="checkbox" id="import-skip-dupes" checked onchange="refreshImportPreview()">Skip tasks that already exist (same title and project)</label></div></div>
+    <div id="import-preview"><p class="delivery-muted">Choose a file to see a preview. Nothing is saved until you click Import.</p></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-secondary" onclick="closeImportModal()">Close</button><button class="btn btn-primary" id="import-go" disabled onclick="runImport()">Import</button></div></div>`;
+  document.body.appendChild(modal);
+}
+function openImportModal(){
+  importPlan=null;importText='';importFileName='';
+  document.getElementById('import-file').value='';document.getElementById('import-paste').value='';
+  const sel=document.getElementById('import-default-project');
+  sel.innerHTML='<option value="">— No project —</option>'+projects.map(p=>`<option value="${safe(p.id)}">${safe(p.name)}</option>`).join('');sel.value=activeProjectId||'';
+  document.getElementById('import-preview').innerHTML='<p class="delivery-muted">Choose a file to see a preview. Nothing is saved until you click Import.</p>';
+  document.getElementById('import-go').disabled=true;document.getElementById('import-go').textContent='Import';
+  document.getElementById('import-overlay').classList.add('open');
+}
+function closeImportModal(){document.getElementById('import-overlay').classList.remove('open');}
+async function readImportFile(file){
+  if(!file)return;
+  if(file.size>1024*1024){document.getElementById('import-preview').innerHTML='<p style="color:var(--red)">That file is larger than 1 MB. Split it into smaller files.</p>';return;}
+  importText=await file.text();importFileName=file.name;refreshImportPreview();
+}
+function refreshImportPreview(){
+  const out=document.getElementById('import-preview'),go=document.getElementById('import-go');
+  if(!importText.trim()){out.innerHTML='<p class="delivery-muted">The file is empty.</p>';go.disabled=true;return;}
+  importPlan=planTaskImport(parseTaskMarkdown(importText),{defaultProjectId:document.getElementById('import-default-project').value,skipDuplicates:document.getElementById('import-skip-dupes').checked});
+  const p=importPlan,ready=p.rows.filter(r=>!r.skip),warnCount=p.rows.filter(r=>r.warnings.length).length+p.warnings.length;
+  const summary=[`<strong>${ready.length}</strong> task(s) ready to import from ${safe(importFileName)}`,p.rows.length-ready.length?`${p.rows.length-ready.length} skipped`:'',p.newProjects.length?`new project(s): ${p.newProjects.map(safe).join(', ')}`:'',p.newModules.length?`new module(s): ${p.newModules.map(m=>m.names.map(safe).join(', ')+' in '+safe(m.projectName)).join('; ')}`:'',warnCount?`${warnCount} warning(s)`:''].filter(Boolean).join(' · ');
+  const rows=p.rows.map(r=>`<tr style="${r.skip?'opacity:.45':''}"><td>${r.line}</td><td>${safe(r.title)}${r.skip?' <span class="delivery-chip">Skip</span>':''}</td><td>${safe(r.projectName||'—')}${r.isNewProject?' <span class="delivery-chip">new</span>':''}</td><td>${safe(r.module||'—')}</td><td>${safe(r.priority)}</td><td>${safe(STAT_LBL[r.status]||r.status)}</td><td>${safe(r.assignee||'—')}</td><td>${r.storyPoints||''}</td><td>${safe(r.due)}</td><td style="color:var(--yellow);font-size:.75rem">${r.duplicate?'Already on the board. ':''}${r.warnings.map(safe).join(' ')}</td></tr>`).join('');
+  out.innerHTML=`<p style="margin-bottom:10px">${summary}</p>${p.warnings.length?`<details class="delivery-details" style="margin-bottom:10px"><summary>${p.warnings.length} line(s) ignored</summary><ul style="font-size:.78rem;color:var(--muted);padding-left:18px">${p.warnings.map(w=>`<li>${safe(w)}</li>`).join('')}</ul></details>`:''}<div style="overflow:auto;max-height:46vh"><table class="list-table" style="width:100%;font-size:.8rem"><thead><tr><th>Line</th><th>Title</th><th>Project</th><th>Module</th><th>Priority</th><th>Status</th><th>Assignee</th><th>Pts</th><th>Due</th><th>Notes</th></tr></thead><tbody>${rows||'<tr><td colspan="10">No tasks found. Use ### headings or "- [ ]" bullets (see the template).</td></tr>'}</tbody></table></div>`;
+  go.disabled=!ready.length;go.textContent=ready.length?`Import ${ready.length} task${ready.length>1?'s':''}`:'Import';
+}
+function runImport(){
+  if(!importPlan)return;
+  const result=applyTaskImport(importPlan,'markdown:'+importFileName);
+  renderAll();
+  const projectIds=[...new Set(result.created.map(t=>t.projectId).filter(Boolean))];
+  document.getElementById('import-preview').innerHTML=`<p style="color:var(--green);margin-bottom:8px"><strong>Imported ${result.created.length} task(s).</strong>${result.projectsCreated?` Created ${result.projectsCreated} project(s).`:''}${result.skipped.length?` Skipped ${result.skipped.length}.`:''}</p>${result.skipped.filter(r=>!r.duplicate&&r.warnings.length).map(r=>`<p class="delivery-muted">Line ${r.line} "${safe(r.title)}": ${safe(r.warnings.at(-1))}</p>`).join('')}<button class="btn btn-primary btn-sm" onclick="closeImportModal();${projectIds.length===1?`setActiveProject('${safe(projectIds[0])}');`:''}switchTab('board')">View on Kanban board</button>`;
+  document.getElementById('import-go').disabled=true;importPlan=null;
+}
+function downloadImportTemplate(){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([TASK_MD_TEMPLATE],{type:'text/markdown'}));a.download='tasks-template.md';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},0);
+}
 /* Agent execution: starts Claude Code in GitHub Actions through the Vercel /api endpoints,
    then polls the run and feeds the draft PR, summary and run log into evidence and the review inbox. */
 const AGENT_PASS_KEY='emr-agent-pass';
@@ -2040,26 +2296,47 @@ function renderAgentRunPanel(task){
   el.innerHTML=r?`${agentRunLinks(r)}<br>Started by ${safe(r.startedBy||'Unknown')}, ${safe(new Date(r.startedAt).toLocaleString())}${r.checkedAt?' | Last checked '+safe(new Date(r.checkedAt).toLocaleTimeString()):''}${active?' <button type="button" class="btn btn-secondary btn-sm" onclick="pollAgentRuns(true)">Check Now</button>':''}`
     :'Runs Claude Code in GitHub Actions on the repository below. It opens a draft pull request and sends the result to the human reviewer.';
 }
-function agentPassphrase(){let p=localStorage.getItem(AGENT_PASS_KEY)||'';if(!p){p=(prompt('Agent run passphrase (ask the board owner):')||'').trim();if(p)localStorage.setItem(AGENT_PASS_KEY,p);}return p;}
+function agentMsg(text,kind=''){const el=document.getElementById('d-agent-msg');if(!el)return;el.textContent=text||'';el.style.color=kind==='error'?'var(--red)':kind==='ok'?'var(--green)':'';el.style.display=text?'block':'none';}
 function agentApiAvailable(){return typeof fetch==='function'&&typeof location!=='undefined'&&/^https?:$/.test(location.protocol);}
-async function startAgentRun(){
+function hideAgentConfirm(){const el=document.getElementById('d-agent-confirm');if(el){el.style.display='none';el.innerHTML='';}}
+function forgetAgentPassphrase(){localStorage.removeItem(AGENT_PASS_KEY);startAgentRun();}
+// Step 1: validate the form and show an in-page confirmation (no browser pop-ups).
+function startAgentRun(){
+  agentMsg('');
   const before=tasks.find(t=>t.id===editId);
-  if(agentRunActive(before?.delivery?.agentRun)){alert('An agent run is already in progress for this item.');return;}
+  if(agentRunActive(before?.delivery?.agentRun))return agentMsg('An agent run is already in progress for this item.','error');
   const repo=githubRepo(document.getElementById('d-repo').value);
-  if(!repo){alert('Add the GitHub repository URL (in "GitHub and completion evidence") first.');return;}
-  if(!document.getElementById('d-reviewer').value){alert('Choose a human reviewer so the agent result can be reviewed.');return;}
-  if(!document.getElementById('d-criteria').value.trim()){alert('Add acceptance criteria so the agent knows when the work is done.');return;}
-  if(!agentApiAvailable()){alert('Agent runs need the hosted board on Vercel. They are not available when the file is opened directly.');return;}
-  if(!confirm(`Start Claude Code on ${repo}? It will push a branch and open a draft pull request.`))return;
-  const pass=agentPassphrase();if(!pass)return;
-  const t=saveTask();if(!t)return;
+  if(!repo)return agentMsg('Add the GitHub repository URL (in "GitHub and completion evidence") first.','error');
+  if(!document.getElementById('d-reviewer').value)return agentMsg('Choose a human reviewer so the agent result can be reviewed.','error');
+  if(!document.getElementById('d-criteria').value.trim())return agentMsg('Add acceptance criteria so the agent knows when the work is done.','error');
+  if(!agentApiAvailable())return agentMsg('Agent runs need the hosted board on Vercel. They are not available when the file is opened directly.','error');
+  const hasPass=!!localStorage.getItem(AGENT_PASS_KEY);
+  const el=document.getElementById('d-agent-confirm');
+  el.innerHTML=`<p style="margin-bottom:10px"><strong>Start Claude Code on ${safe(repo)}?</strong><br><span class="delivery-muted">It will push a branch and open a draft pull request for review.</span></p>`
+    +(hasPass?`<p class="delivery-muted" style="margin-bottom:10px">Using the saved passphrase. <a href="#" onclick="event.preventDefault();forgetAgentPassphrase()">Use a different one</a></p>`
+      :`<div class="form-group" style="margin-bottom:10px"><label for="d-agent-pass">Agent run passphrase</label><input id="d-agent-pass" type="password" autocomplete="off" placeholder="Ask the board owner" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmAgentRun();}"></div>`)
+    +`<div class="delivery-actions"><button type="button" class="btn btn-primary" id="d-agent-go" onclick="confirmAgentRun()">Start Run</button><button type="button" class="btn btn-secondary" onclick="hideAgentConfirm()">Cancel</button></div>`;
+  el.style.display='block';
+  (document.getElementById('d-agent-pass')||document.getElementById('d-agent-go')).focus();
+}
+// Step 2: save the item, call the API, and keep the modal open to show the result.
+async function confirmAgentRun(){
+  const input=document.getElementById('d-agent-pass');
+  const pass=input?input.value.trim():(localStorage.getItem(AGENT_PASS_KEY)||'');
+  if(!pass){agentMsg('Enter the agent run passphrase.','error');input?.focus();return;}
+  const saved=saveTask();if(!saved)return;
+  openModal(saved.id);
+  document.getElementById('d-run-agent').closest('details').open=true;
+  const t=tasks.find(x=>x.id===saved.id);
+  agentMsg('Starting the agent run on GitHub...');document.getElementById('d-run-agent').disabled=true;
   let res,data;
   try{
-    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo,baseBranch:t.delivery.baseBranch,taskId:t.id,title:t.title,brief:buildAgentBrief(t)})});
+    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo:githubRepo(t.delivery.repoUrl),baseBranch:t.delivery.baseBranch,taskId:t.id,title:t.title,brief:buildAgentBrief(t)})});
     data=await res.json().catch(()=>({}));
-  }catch(e){alert('Could not reach the agent service: '+e.message);return;}
-  if(res.status===401)localStorage.removeItem(AGENT_PASS_KEY);
-  if(!res.ok){alert('Agent run not started: '+(data.error||('HTTP '+res.status)));return;}
+  }catch(e){renderAgentRunPanel(t);agentMsg('Could not reach the agent service: '+e.message,'error');return;}
+  if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);renderAgentRunPanel(t);agentMsg('That passphrase was not accepted. Click Run Agent on GitHub to try again.','error');return;}
+  if(!res.ok){renderAgentRunPanel(t);agentMsg('Agent run not started: '+(data.error||('HTTP '+res.status)),'error');return;}
+  localStorage.setItem(AGENT_PASS_KEY,pass);
   const prev=clone(t),d=t.delivery;
   d.agentRun={key:data.runKey,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
   d.agentStatus='queued';d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
@@ -2068,7 +2345,8 @@ async function startAgentRun(){
   if(['backlog','feature','ready'].includes(t.status))t.status='inprogress';
   const log=recordAgentRun(t,'claude_code',`Claude Code run ${data.runKey} on ${data.repo}`);log.externalKey=data.runKey;log.status='queued';saveAgentRuns();
   recordEvent('task',t.id,'agent_run_started',prev,t,{runKey:data.runKey,repo:data.repo});
-  markDeliveryPending(t);save();renderAll();
+  markDeliveryPending(t);save();renderAll();refreshOpenAgentForm(t);
+  agentMsg('Agent run started. This card updates automatically as GitHub reports progress.','ok');
   if(typeof setTimeout==='function')setTimeout(()=>pollAgentRuns(true),5000);
 }
 // Applies one /api/agent-status response to a task. Idempotent: evidence ids are keyed by run.
@@ -2142,6 +2420,7 @@ async function pollAgentRuns(force=false){
   }finally{agentPollBusy=false;}
 }
 installDeliveryUI();
+installImportUI();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
   loadData();

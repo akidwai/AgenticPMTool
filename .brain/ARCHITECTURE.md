@@ -1,5 +1,12 @@
 # ARCHITECTURE - HealthForceHub PM
 
+## Project Modules and Markdown Import (2026-11-27)
+Modules moved from one hard-coded EMR list to a per-project list (`project.modules`, ordered strings). Until a list is set explicitly (project editor, cloud, or import), `projectModules()` derives it live from the modules the project's tasks use, so older data needs no backfill. Renaming a module rewrites the module on that project's tasks; removing one clears it (shown in the editor before saving). Storage: `projects.modules` jsonb via `project_modules.sql`. The app probes the column and, if missing, keeps lists in `emr-project-modules` on the device and shows a notice. The task form, module filter and analytics bars all read the active project's list.
+
+Markdown import is three pure steps: `parseTaskMarkdown` (text → items), `planTaskImport` (resolve projects, modules, members, statuses, duplicates, warnings) and `applyTaskImport` (create projects/modules/tasks, validated by `validateWorkItem`). The modal always shows a preview first. Format: `# Project: X`, `## Module: Y` (or `## Y`), quick bullets `- [ ] Title !High @First_Last 3pts due:YYYY-MM-DD`, or `### Title` blocks with `- Key: value` fields (Priority, Status, Assignee, Points, Due, Type, Module, Description, Objective, Files, Notes, Acceptance with nested bullets). Done imports as Testing because Done needs reviewer sign-off. Unknown people are left unassigned. Same-title tasks in the same project are skipped by default.
+
+Agent runs no longer use confirm()/prompt(): the task modal shows an in-page confirmation with a passphrase field. The Claude desktop browser blocks native dialogs, so the previous flow silently cancelled there.
+
 ## Agent Execution (2026-11-26)
 Decision: the board runs agents as Claude Code inside GitHub Actions on the work item's repository, started through Vercel functions. It does not call the model from the browser.
 

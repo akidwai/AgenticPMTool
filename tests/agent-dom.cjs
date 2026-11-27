@@ -21,30 +21,46 @@ async function fetch(url,opts={}){
   return {ok:r.status<300,status:r.status,json:async()=>r.body};
 }
 const context=vm.createContext({document:window.document,window,navigator:{clipboard:{writeText:async()=>{}}},URL,console,fetch,location:{protocol:'https:'},
-  setTimeout:()=>{},clearTimeout:()=>{},alert:m=>alerts.push(m),confirm:()=>true,prompt:()=>'open sesame',
+  setTimeout:()=>{},clearTimeout:()=>{},alert:m=>alerts.push(m),confirm:()=>{throw new Error('confirm() must not be used');},prompt:()=>{throw new Error('prompt() must not be used');},
   localStorage:{getItem:k=>cache.get(k)||null,setItem:(k,v)=>cache.set(k,v),removeItem:k=>cache.delete(k)}});
 const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(m=>m[1]).join('\n');
 vm.runInContext(scripts,context);
 const run=code=>vm.runInContext(code,context);
 const doc=window.document;
+const msg=()=>doc.getElementById('d-agent-msg').textContent;
+const confirmBox=()=>doc.getElementById('d-agent-confirm');
 
 (async()=>{
   // Guard rails before anything reaches the API.
   run("openModal(); document.getElementById('f-title').value='Agent task';");
-  await run('startAgentRun()');
-  assert.match(alerts.at(-1),/repository URL/);
+  run('startAgentRun()');
+  assert.match(msg(),/repository URL/);
   run("document.getElementById('d-repo').value='https://github.com/akidwai/target-repo';");
-  await run('startAgentRun()');
-  assert.match(alerts.at(-1),/reviewer/);
+  run('startAgentRun()');
+  assert.match(msg(),/reviewer/);
   run("document.getElementById('d-reviewer').value=members[0].id;");
-  await run('startAgentRun()');
-  assert.match(alerts.at(-1),/acceptance criteria/);
+  run('startAgentRun()');
+  assert.match(msg(),/acceptance criteria/);
+  assert.equal(confirmBox().style.display,'none');
   assert.equal(requests.length,0);
 
   // Start a run.
   run("document.getElementById('d-criteria').value='Widget books an appointment';document.getElementById('d-objective').value='Build the booking widget';");
-  await run('startAgentRun()');
+  run('startAgentRun()');
+  assert.equal(confirmBox().style.display,'block','in-page confirmation shown');
+  assert.match(confirmBox().innerHTML,/Start Claude Code on akidwai\/target-repo/);
+  // Cancel leaves nothing started.
+  run('hideAgentConfirm()');
+  assert.equal(confirmBox().style.display,'none');
+  run('startAgentRun()');
+  await run('confirmAgentRun()');
+  assert.match(msg(),/Enter the agent run passphrase/);
+  assert.equal(requests.length,0);
+  run("document.getElementById('d-agent-pass').value='open sesame'");
+  await run('confirmAgentRun()');
   assert.equal(requests.length,1);
+  assert.equal(doc.getElementById('task-overlay').classList.contains('open'),true,'modal stays open to show the result');
+  assert.match(msg(),/Agent run started/);
   const sent=JSON.parse(requests[0].opts.body);
   assert.equal(sent.repo,'akidwai/target-repo');
   assert.equal(sent.passphrase,'open sesame');
@@ -62,8 +78,8 @@ const doc=window.document;
   // A second start while active is refused.
   run(`openModal('${id}')`);
   assert.equal(doc.getElementById('d-run-agent').disabled,true);
-  await run('startAgentRun()');
-  assert.match(alerts.at(-1),/already in progress/);
+  run('startAgentRun()');
+  assert.match(msg(),/already in progress/);
   run('closeModal()');
 
   // Unchanged poll does not rewrite the task.
@@ -120,10 +136,12 @@ const doc=window.document;
   // Bad passphrase is forgotten so the user is asked again.
   runReply={status:401,body:{error:'Incorrect agent run passphrase.'}};
   run(`openModal(); document.getElementById('f-title').value='Second'; document.getElementById('d-repo').value='https://github.com/akidwai/target-repo'; document.getElementById('d-reviewer').value=members[0].id; document.getElementById('d-criteria').value='c';`);
-  await run('startAgentRun()');
+  run('startAgentRun()');
+  assert.match(confirmBox().innerHTML,/Using the saved passphrase/);
+  await run('confirmAgentRun()');
   assert.equal(cache.has('emr-agent-pass'),false);
-  assert.match(alerts.at(-1),/passphrase/);
+  assert.match(msg(),/passphrase was not accepted/);
   assert.equal(run("tasks.find(t=>t.title==='Second').delivery.agentRun"),null);
 
-  console.log('Passed: run guard rails, dispatch payload, queued/running/completed transitions, PR + summary evidence, review inbox handoff, open-modal refresh, escaping, idempotent polling, timeout and no-change paths, and passphrase reset.');
+  console.log('Passed: run guard rails, dispatch payload, queued/running/completed transitions, PR + summary evidence, review inbox handoff, open-modal refresh, escaping, idempotent polling, timeout and no-change paths, and passphrase reset, all without browser pop-ups.');
 })().catch(e=>{console.error(e);process.exit(1);});
