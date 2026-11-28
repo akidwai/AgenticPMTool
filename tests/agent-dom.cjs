@@ -134,6 +134,19 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   assert.equal(run("applyAgentStatus(w,{found:true,status:'completed',conclusion:'success',boardStatus:'needs_human',pr:null})"),true);
   assert.equal(run('w.delivery.agentStatus'),'needs_human');
   assert.match(run('w.delivery.reviewQuestion'),/without changing any files/);
+  // A later successful run clears the agent-written question; a user-written one is kept.
+  run(`w.delivery.agentRun={key:'k3k3k3k3',repo:'a/b',branch:'x',status:'running',startedAt:new Date().toISOString()};`);
+  run("applyAgentStatus(w,{found:true,status:'completed',conclusion:'success',runUrl:'https://github.com/a/b/actions/runs/3',boardStatus:'completed',pr:{url:'https://github.com/a/b/pull/3',number:3,branch:'x',sha:'s'}})");
+  assert.equal(run('w.delivery.reviewQuestion'),'');
+  assert.equal(run('w.delivery.reviewKind'),'implementation');
+  assert.match(run("w.delivery.evidence.find(e=>e.id==='agent-log-k3k3k3k3').text"),/^Agent run k3k3k3k3 finished: success/);
+  run(`w.delivery.reviewQuestion='Please check the copy'; w.delivery.agentQuestion=false; w.delivery.agentRun={key:'k4k4k4k4',repo:'a/b',branch:'x',status:'running',startedAt:new Date().toISOString()};`);
+  run("applyAgentStatus(w,{found:true,status:'completed',conclusion:'success',boardStatus:'completed',pr:{url:'https://github.com/a/b/pull/4',number:4,branch:'x',sha:'s'}})");
+  assert.equal(run('w.delivery.reviewQuestion'),'Please check the copy');
+  // Legacy failure text from before the flag existed is also cleared.
+  run(`w.delivery.reviewQuestion='The agent run failed. Check the run log.'; w.delivery.agentQuestion=undefined; w.delivery.agentRun={key:'k5k5k5k5',repo:'a/b',branch:'x',status:'running',startedAt:new Date().toISOString()};`);
+  run("applyAgentStatus(w,{found:true,status:'completed',conclusion:'success',boardStatus:'completed',pr:{url:'https://github.com/a/b/pull/5',number:5,branch:'x',sha:'s'}})");
+  assert.equal(run('w.delivery.reviewQuestion'),'');
 
   // Dry run: chosen in the confirmation, sent to the API, labelled on the card and evidence.
   runReply={status:202,body:{runKey:'dddddddd11112222',repo:'akidwai/target-repo',baseBranch:'main',branch:'hfh-agent/dddddddd11112222',mode:'dry_run',startedAt:new Date().toISOString()}};

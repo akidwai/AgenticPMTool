@@ -198,3 +198,11 @@ The first live runs on the preview reached Claude Code but failed with "Credit b
 - Board confirmation offers Real run / Dry run; cards, run panel and PR evidence say "Dry run"
 
 **Verification:** five suites pass (dry-run cases added to agent-api and agent-dom); dry-run shell step run locally with quoting edge cases; confirmation UI checked in Chromium.
+
+---
+
+## 2026-11-28 - First successful end-to-end dry run; stale failure note fix
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+Dry run on preview agentic-pm-tool-j7acv0nhs opened draft PR #1 in akidwai/agent-sandbox; the board moved the task to Testing and the Review Inbox. Bug found: the failure question written by earlier failed runs stayed on the task. Agent-written questions are now flagged (`delivery.agentQuestion`) and cleared by a successful run or a new run; user-written questions are kept. Run log evidence notes now name the run type and short key.
