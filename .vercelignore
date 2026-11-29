@@ -1,3 +1,5 @@
 *
 !healthforcehub-pm.html
 !vercel.json
+!api
+!api/*.js

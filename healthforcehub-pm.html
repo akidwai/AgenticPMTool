@@ -70,6 +70,7 @@
   .project-card-actions{display:flex;gap:6px;opacity:0;transition:opacity .2s;}
   .project-card:hover .project-card-actions{opacity:1;}
   .project-name{font-size:1rem;font-weight:700;margin-bottom:4px;line-height:1.3;}
+  .project-modules{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 12px}.module-chip{background:var(--surface2);border:1px solid var(--border);border-radius:999px;padding:3px 9px;font-size:.72rem}.module-chip b{color:var(--muted);font-weight:600;margin-left:2px}.module-empty{font-size:.74rem;color:var(--muted)}.module-edit{background:none;border:none;color:var(--accent);font-size:.74rem;font-weight:600;cursor:pointer;padding:2px 4px}.module-row-edit{display:flex;gap:8px;align-items:center;margin-bottom:6px}.module-row-edit input{flex:1}.module-row-edit .delivery-muted{white-space:nowrap}.module-row-edit.removed span:first-child{flex:1;text-decoration:line-through;color:var(--muted)}
   .project-desc{font-size:.8rem;color:var(--muted);line-height:1.5;margin-bottom:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.4em;}
   .project-meta{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;}
   .project-status-badge{font-size:.68rem;padding:2px 9px;border-radius:10px;font-weight:700;}
@@ -317,9 +318,6 @@
   </select>
   <select class="filter" id="filter-module" onchange="renderAll()">
     <option value="">All Modules</option>
-    <option>Patient Registration</option><option>Appointments</option><option>Clinical Notes</option>
-    <option>Prescriptions</option><option>Billing &amp; Claims</option><option>Lab Results</option>
-    <option>Reporting</option><option>Admin &amp; Settings</option><option>Security &amp; Auth</option><option>Integrations</option>
   </select>
   <select class="filter" id="filter-priority" onchange="renderAll()">
     <option value="">All Priorities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option>
@@ -380,8 +378,8 @@
       <div class="form-group"><label>Description</label><textarea id="f-desc" placeholder="Describe what needs to be done..."></textarea></div>
       <div class="form-row">
         <div class="form-group"><label>Project</label><select id="f-project"><option value="">— No Project —</option></select></div>
-        <div class="form-group"><label>Module *</label>
-          <select id="f-module"><option>Patient Registration</option><option>Appointments</option><option>Clinical Notes</option><option>Prescriptions</option><option>Billing &amp; Claims</option><option>Lab Results</option><option>Reporting</option><option>Admin &amp; Settings</option><option>Security &amp; Auth</option><option>Integrations</option></select>
+        <div class="form-group"><label for="f-module">Module</label>
+          <select id="f-module"><option value="">— No module —</option></select>
         </div>
       </div>
       <div class="form-row">
@@ -557,6 +555,10 @@
           </div>
         </div>
       </div>
+      <div class="form-group" id="p-modules-group"><label>Modules</label><div id="p-modules"></div>
+        <div style="display:flex;gap:8px;margin-top:6px"><input type="text" id="p-module-new" placeholder="Add a module, e.g. Rewards Engine" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();addModuleRow();}"><button type="button" class="btn btn-secondary btn-sm" onclick="addModuleRow()">+ Add</button></div>
+        <p class="delivery-muted" style="margin-top:6px">Renaming a module updates its tasks. Removing one leaves its tasks with no module.</p>
+        <p id="p-module-error" role="alert" style="display:none;color:var(--red);font-size:.8rem;margin-top:6px"></p></div>
       <div class="form-group"><label>Notes</label><textarea id="p-notes" placeholder="Links, resources, or any additional context..."></textarea></div>
     </div>
     <div class="modal-footer">
@@ -793,12 +795,12 @@ function fromDbMember(r){
 function toDbProject(p){
   return {id:p.id,name:p.name,description:p.desc||null,color:p.color||'#4f8ef7',
     icon:p.icon||null,status:p.status||'active',start_date:p.start||null,
-    end_date:p.end||null,owner:p.owner||null,notes:p.notes||null};
+    end_date:p.end||null,owner:p.owner||null,notes:p.notes||null,...(projectModulesCloudReady?{modules:projectModules(p)}:{})};
 }
 function fromDbProject(r){
   return {id:r.id,name:r.name,desc:r.description||'',color:r.color||'#4f8ef7',
     icon:r.icon||'',status:r.status||'active',start:r.start_date||'',
-    end:r.end_date||'',owner:r.owner||'',notes:r.notes||''};
+    end:r.end_date||'',owner:r.owner||'',notes:r.notes||'',modules:Array.isArray(r.modules)?uniqueNames(r.modules):undefined};
 }
 /* -- DB STATUS -- */
 function setDbStatus(mode,label){
@@ -817,7 +819,7 @@ function setupRealtime(){
   _channelActive=true;
   sb.channel('board').on('postgres_changes',{event:'*',schema:'public',table:'tasks'},()=>{
     sb.from('tasks').select('*').then(({data})=>{if(data){tasks=mergeCloudTasks(data);persistJSON(STORAGE_KEYS.tasks,tasks);renderAll();}});
-  }).subscribe();
+  }).on('postgres_changes',{event:'*',schema:'public',table:'pm_tickets'},()=>{refreshTicketsFromCloud();}).subscribe();
 }
 /* -- SAVE (optimistic: local + async cloud) -- */
 function save(){
@@ -838,6 +840,7 @@ function saveMembers(){
       .then(({error})=>{if(error)console.error('save members:',error);});
 }
 function saveProjects(){
+  persistLocalModules();
   localStorage.setItem(STORAGE_KEYS.projects,JSON.stringify(projects));
   if(sbMode==='cloud')
     sb.from('projects').upsert(projects.map(toDbProject),{onConflict:'id'})
@@ -884,6 +887,8 @@ async function loadData(){
   try{
     sb=supabase.createClient(SB_URL,SB_KEY);
     await loadDeliveryCloud();
+    await probeProjectModules();
+    await loadTicketsCloud();
     const [tr,mr,pr]=await Promise.all([
       sb.from('tasks').select('*'),
       sb.from('members').select('*'),
@@ -896,11 +901,11 @@ async function loadData(){
     projects=(pr.data||[]).map(fromDbProject);
     if(!tasks.length&&!members.length){seedMembers();seedData();seedProjects();}
     tasks=tasks.map(normalizeTask);
-    sbMode='cloud';setDbStatus('cloud','Supabase');setupRealtime();
+    sbMode='cloud';setDbStatus('cloud','Supabase');setupRealtime();scorePendingTickets();
     if(Object.keys(deliveryPending).length)save();
   }catch(err){
     console.warn('Supabase unavailable, using local:',err);
-    loadLocal();setDbStatus('local','Local');
+    loadLocal();setDbStatus('local','Local');ticketsCloudReady=false;scorePendingTickets();
   }
   renderAll();
 }
@@ -944,7 +949,7 @@ function getFiltered(){
 let currentTab='projects';
 function switchTab(tab){
   currentTab=tab;
-  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews'];
+  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews','tickets'];
   document.querySelectorAll('.tab').forEach((el,i)=>el.classList.toggle('active',tabNames[i]===tab));
   tabNames.forEach(v=>{document.getElementById(v+'-view').style.display=v===tab?'block':'none';});
   const tb=document.getElementById('main-toolbar'), btn=document.getElementById('new-task-btn');
@@ -953,6 +958,7 @@ function switchTab(tab){
   else if(tab==='stakeholders'){tb.style.display='flex';btn.textContent='+ Stakeholder';btn.onclick=()=>openStakeholder();}
   else if(tab==='reviews'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
   else if(tab==='hierarchy'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
+  else if(tab==='tickets'){tb.style.display='none';btn.textContent='+ Ticket';btn.onclick=()=>openTicketEditor();}
   else{tb.style.display='flex';btn.textContent='+ New Task';btn.onclick=()=>openModal();}
   renderAll();
 }
@@ -961,11 +967,12 @@ document.getElementById('projects-view').style.display='block';
 
 /* ── RENDER ALL ── */
 function renderAll(){
-  populateProjectFilter(); populateSprintFilter(); populateAssigneeFilter();
+  populateProjectFilter(); populateModuleFilter(); populateSprintFilter(); populateAssigneeFilter();
   populateAssigneeSelect(); populateProjectSelect(); populateOwnerSelect();
   updateActiveProjectPill();
   renderProjects(); renderBoard(); renderList(); renderStats(); renderTeam();
   renderDeliveryViews();
+  renderTickets();
 }
 
 function populateProjectFilter(){
@@ -1094,6 +1101,7 @@ function renderProjects(){
         </div>
         <div class="project-name">${p.name}</div>
         <div class="project-desc">${p.desc||'<span style="opacity:.4">No description</span>'}</div>
+        ${projectModuleChips(p)}
         <div class="project-meta">
           <span class="project-status-badge ${PS_MAP[p.status]||'ps-archived'}">${PS_LBL[p.status]||p.status}</span>
           ${p.owner?`<span style="font-size:.75rem;color:var(--muted)">👤 ${p.owner}</span>`:''}
@@ -1132,7 +1140,7 @@ function buildProjectColorPicker(){
 }
 function selectProjectColor(c){ selProjectColor=c; buildProjectColorPicker(); }
 
-function openProjectModal(id){
+function openProjectModal(id,focus){
   editProjectId=id||null;
   const p=id?projects.find(p=>p.id===id):null;
   selProjectColor=p?.color||PROJECT_COLORS[Math.floor(Math.random()*PROJECT_COLORS.length)];
@@ -1148,12 +1156,17 @@ function openProjectModal(id){
   buildProjectColorPicker();
   populateOwnerSelect();
   document.getElementById('p-owner').value=p?.owner||'';
+  fillModuleEditor(p);document.getElementById('p-module-error').style.display='none';
   document.getElementById('project-overlay').classList.add('open');
+  if(focus==='modules'){document.getElementById('p-modules-group').scrollIntoView({block:'center'});document.getElementById('p-module-new').focus();}
 }
 function closeProjectModal(){ document.getElementById('project-overlay').classList.remove('open'); editProjectId=null; }
 function saveProject(){
   const name=document.getElementById('p-name').value.trim();
   if(!name){alert('Project name is required.');return;}
+  const modChanges=readModuleEditor(),modErr=document.getElementById('p-module-error');
+  if(typeof modChanges==='string'){modErr.textContent=modChanges;modErr.style.display='block';return;}
+  modErr.style.display='none';
   const data={
     id: editProjectId||('proj-'+uid()),
     name, color: selProjectColor,
@@ -1164,9 +1177,11 @@ function saveProject(){
     end:    document.getElementById('p-end').value,
     owner:  document.getElementById('p-owner').value,
     notes:  document.getElementById('p-notes').value.trim(),
+    modules:modChanges.modules,
   };
   if(editProjectId){ const i=projects.findIndex(p=>p.id===editProjectId); if(i>-1)projects[i]=data; }
   else projects.push(data);
+  if(applyModuleChanges(data.id,modChanges))save();
   saveProjects(); closeProjectModal(); renderAll();
 }
 function deleteProject(){
@@ -1233,6 +1248,9 @@ function cardHTML(t,sps){
       <div class="card-title">${safe(t.title)}</div>
       <div class="card-meta">
         ${t.delivery?.reviewStatus==='pending'?'<span class="delivery-chip">Needs review</span>':''}
+        ${t.delivery?.ticketId?`<span class="delivery-chip" title="Created from a support ticket">Ticket</span>`:''}
+        ${t.delivery?.route==='agent'&&!t.delivery?.agentRun?`<span class="delivery-chip" title="Routed to the Dev Agent; open it and click Run Agent">Agent queue</span>`:''}
+        ${t.delivery?.agentRun?`<span class="delivery-chip" title="Claude Code agent run">${t.delivery.agentRun.mode==='dry_run'?'Dry run':'Agent'}: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
         <span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span>
         ${t.storyPoints?`<span class="sp-badge">${t.storyPoints}sp</span>`:''}
         ${blocked?`<span class="blocked-badge">🚫 Blocked</span>`:''}
@@ -1253,7 +1271,7 @@ function renderList(){
     const sp=sps.find(s=>s.id===t.sprintId);
     return `<tr onclick="openModal('${t.id}')">
       <td><strong>${safe(t.title)}</strong></td>
-      <td style="color:var(--muted)">${t.module}</td>
+      <td style="color:var(--muted)">${safe(t.module||'—')}</td>
       <td><span class="tag status-${t.status}">${STAT_LBL[t.status]}</span></td>
       <td><span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span></td>
       <td style="text-align:center">${t.storyPoints?`<span class="sp-badge">${t.storyPoints}</span>`:'<span style="color:var(--border)">—</span>'}</td>
@@ -1285,10 +1303,10 @@ function renderStats(){
     {l:'Team Members',       v:members.length,     s:'active contributors',      c:'#f472b6'},
   ].map(s=>`<div class="stat-card"><div class="stat-label">${s.l}</div><div class="stat-value" style="color:${s.c}">${s.v}</div><div class="stat-sub">${s.s}</div></div>`).join('');
 
-  document.getElementById('module-bars').innerHTML=MODULES.map((mod,i)=>{
+  document.getElementById('module-bars').innerHTML=(viewModuleNames().length?'':'<div style="color:var(--muted);font-size:.85rem">No modules yet. Add them from a project card.</div>')+viewModuleNames().map((mod,i)=>{
     const mt=all.filter(t=>t.module===mod);
     const p=mt.length?Math.round(mt.reduce((a,t)=>a+(t.progress||0),0)/mt.length):0;
-    return `<div class="module-row"><div class="module-name">${mod}</div><div class="module-bar"><div class="module-fill" style="width:${p}%;background:${MOD_CLR[i]}"></div></div><div class="module-pct">${p}%</div></div>`;
+    return `<div class="module-row"><div class="module-name">${safe(mod)}</div><div class="module-bar"><div class="module-fill" style="width:${p}%;background:${MOD_CLR[i%MOD_CLR.length]}"></div></div><div class="module-pct">${p}%</div></div>`;
   }).join('');
 
   if(!members.length){document.getElementById('analytics-vel').innerHTML='<div style="color:var(--muted);font-size:.85rem">Add team members to see velocity.</div>';return;}
@@ -1491,7 +1509,6 @@ function openModal(id){
   document.getElementById('modal-title-text').textContent=t?'✏️ Edit Task':'➕ New Task';
   document.getElementById('f-title').value   =t?.title||'';
   document.getElementById('f-desc').value    =t?.desc||'';
-  document.getElementById('f-module').value  =t?.module||'Patient Registration';
   document.getElementById('f-status').value  =t?.status||'backlog';
   document.getElementById('f-priority').value=t?.priority||'Medium';
   document.getElementById('f-due').value     =t?.due||'';
@@ -1502,6 +1519,7 @@ function openModal(id){
   populateProjectSelect();
   const psel=document.getElementById('f-project');
   psel.value=t?.projectId||activeProjectId||'';
+  populateModuleSelect(t?.module||'');
   populateAssigneeSelect();
   const asel=document.getElementById('f-assignee');
   if(t?.assignee){const ex=[...asel.options].some(o=>o.value===t.assignee);if(!ex){const o=document.createElement('option');o.value=o.textContent=t.assignee;asel.appendChild(o);}asel.value=t.assignee;}
@@ -1866,7 +1884,7 @@ let deliveryPending=loadJSON('emr-delivery-pending',{});
 let stakeholderEditId=null;
 const WORK_TYPES=['epic','feature','story','task'];
 const WORK_LABELS={epic:'Epic',feature:'Feature',story:'User Story',task:'Task'};
-function defaultDelivery(){return {type:'task',parentId:'',reviewer:'',agentOwner:'',agentStatus:'not_requested',objective:'',criteria:'',files:'',constraints:'',commands:'',repoUrl:'',branch:'',commit:'',prUrl:'',evidence:[],reviewStatus:'draft',reviewKind:'implementation',reviewQuestion:'',reviewNotes:'',submittedAt:null,approval:null};}
+function defaultDelivery(){return {type:'task',parentId:'',reviewer:'',agentOwner:'',agentStatus:'not_requested',objective:'',criteria:'',files:'',constraints:'',commands:'',repoUrl:'',branch:'',commit:'',prUrl:'',evidence:[],reviewStatus:'draft',reviewKind:'implementation',reviewQuestion:'',reviewNotes:'',submittedAt:null,approval:null,baseBranch:'',agentRun:null};}
 function markDeliveryPending(t){deliveryPending[t.id]=clone(t);persistJSON('emr-delivery-pending',deliveryPending);}
 function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function deliveryNotice(message){const el=document.getElementById('delivery-sync');el.textContent=message;el.style.display=message?'block':'none';}
@@ -1875,20 +1893,20 @@ function deliveryField(label,id,kind='textarea',extra=''){
 }
 function installDeliveryUI(){
   const css=document.createElement('style');
-  css.textContent=`.tabs{overflow-x:auto}.tab{white-space:nowrap}.delivery-view{display:none;padding:20px 24px 36px}.delivery-panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:14px}.delivery-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.delivery-row h2,.delivery-row h3{flex:1}.work-tree{list-style:none;padding-left:18px;border-left:1px solid var(--border)}.work-tree>li{padding:8px 0}.work-tree button{max-width:100%;text-align:left;overflow-wrap:anywhere}.delivery-muted{font-size:.8rem;color:var(--muted);line-height:1.6}.delivery-chip{display:inline-block;background:var(--surface2);border-radius:6px;padding:3px 7px;font-size:.72rem}.delivery-actions{display:flex;gap:8px;flex-wrap:wrap}.delivery-check{display:block;padding:6px 0;font-size:.85rem}.delivery-check input{margin-right:8px}.delivery-details{border-top:1px solid var(--border);padding-top:14px}.delivery-details summary{cursor:pointer;font-weight:600;margin-bottom:12px}.delivery-form{display:flex;flex-direction:column;gap:14px}.delivery-review{border-left:3px solid var(--yellow)}.delivery-view a{color:var(--accent)}@media(max-width:700px){.delivery-view{padding:14px}.work-tree{padding-left:10px}.modal-footer{flex-wrap:wrap}}`;
+  css.textContent=`.tabs{overflow-x:auto}.tab{white-space:nowrap}.delivery-view{display:none;padding:20px 24px 36px}.delivery-panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:14px}.delivery-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.delivery-row h2,.delivery-row h3{flex:1}.work-tree{list-style:none;padding-left:18px;border-left:1px solid var(--border)}.work-tree>li{padding:8px 0}.work-tree button{max-width:100%;text-align:left;overflow-wrap:anywhere}.delivery-muted{font-size:.8rem;color:var(--muted);line-height:1.6}.delivery-chip{display:inline-block;background:var(--surface2);border-radius:6px;padding:3px 7px;font-size:.72rem}.delivery-actions{display:flex;gap:8px;flex-wrap:wrap}.delivery-check{display:block;padding:6px 0;font-size:.85rem}.delivery-check input{margin-right:8px}.delivery-details{border-top:1px solid var(--border);padding-top:14px}.delivery-details summary{cursor:pointer;font-weight:600;margin-bottom:12px}.delivery-form{display:flex;flex-direction:column;gap:14px}.delivery-review{border-left:3px solid var(--yellow)}.delivery-view a,#delivery-fields a{color:var(--accent)}#d-run-agent:disabled{opacity:.6;cursor:default}@media(max-width:700px){.delivery-view{padding:14px}.work-tree{padding-left:10px}.modal-footer{flex-wrap:wrap}}`;
   document.head.appendChild(css);
   const section=document.createElement('section');section.className='delivery-form';section.id='delivery-fields';
   section.innerHTML=`<details class="delivery-details" open><summary>Work structure and ownership</summary><div class="delivery-form">
     <div class="form-row"><div class="form-group"><label for="d-type">Work item type</label><select id="d-type" onchange="refreshParentOptions()">${WORK_TYPES.map(t=>`<option value="${t}">${WORK_LABELS[t]}</option>`).join('')}</select></div><div class="form-group"><label for="d-parent">Parent work item</label><select id="d-parent"></select></div></div>
     <div class="form-row"><div class="form-group"><label for="d-reviewer">Human reviewer</label><select id="d-reviewer"></select></div>${deliveryField('Executing agent','d-agent','text','placeholder="Agent or session name"')}</div>
     <div class="form-group"><label for="d-agent-status">Agent execution status</label><select id="d-agent-status"><option value="not_requested">Not requested</option><option value="queued">Queued</option><option value="running">Running</option><option value="needs_human">Needs human</option><option value="completed">Completed</option><option value="failed">Failed</option></select></div>
-    <p class="delivery-muted">Assignee above is the accountable human owner. Agent status is recorded manually; this board does not launch agents.</p></div></details>
-    <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
+    <p class="delivery-muted">Assignee above is the accountable human owner. Agent status updates automatically for GitHub agent runs started from this board; otherwise record it here.</p></div></details>
+    <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<div class="form-group"><label for="d-base-branch">Agent base branch</label><input id="d-base-branch" type="text" placeholder="Repository default branch"></div><div class="delivery-actions"><button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><button type="button" class="btn btn-primary" id="d-run-agent" onclick="startAgentRun()">Run Agent on GitHub</button></div><div id="d-agent-run" class="delivery-muted"></div><div id="d-agent-confirm" class="delivery-panel" style="display:none"></div><div id="d-agent-msg" role="status" class="delivery-muted" style="display:none"></div><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
     <details class="delivery-details"><summary>GitHub and completion evidence</summary><div class="delivery-form">${deliveryField('Repository URL','d-repo','url')}${deliveryField('Branch','d-branch','text')}${deliveryField('Commit SHA','d-commit','text')}${deliveryField('Pull request URL','d-pr','url')}<p class="delivery-muted">Links are recorded manually; CI status is not automatically verified.</p><div id="d-evidence-list"></div><div class="form-row"><div class="form-group"><label for="d-evidence-type">Evidence type</label><select id="d-evidence-type"><option value="test">Test result</option><option value="screenshot">Screenshot link</option><option value="pr">Pull request</option><option value="note">Verification note</option></select></div>${deliveryField('Evidence description','d-evidence-text','text')}</div>${deliveryField('Evidence URL (optional)','d-evidence-url','url')}<button type="button" class="btn btn-secondary" onclick="addEvidence()">Add Evidence</button></div></details>
     <details class="delivery-details" open><summary>Human review</summary><div class="delivery-form"><div id="d-review-summary" class="delivery-muted"></div><div class="form-group"><label for="d-review-kind">Request type</label><select id="d-review-kind"><option value="implementation">Completed implementation</option><option value="plan">Proposed plan</option><option value="question">Question or decision</option></select></div>${deliveryField('Question or review context','d-question')}<button type="button" class="btn btn-secondary" onclick="submitWorkReview()">Save and Request Review</button></div></details>`;
   document.querySelector('#task-overlay .modal-body').appendChild(section);
   const links=document.createElement('p');links.id='d-github-links';links.className='delivery-muted';section.appendChild(links);
-  document.getElementById('f-project').addEventListener('change',()=>refreshParentOptions());
+  document.getElementById('f-project').addEventListener('change',()=>{refreshParentOptions();populateModuleSelect();});
   const modal=document.createElement('div');modal.id='stakeholder-overlay';modal.className='overlay';modal.onclick=closeOnOverlay;
   modal.innerHTML=`<div class="modal"><div class="modal-header"><h2 id="stakeholder-title" class="modal-title">Stakeholder</h2><button class="modal-close" onclick="closeStakeholder()">Close</button></div><div class="modal-body">${deliveryField('Name *','s-name','text')}${deliveryField('Role / involvement','s-role','text')}${deliveryField('Email','s-email','email')}${deliveryField('Organization','s-org','text')}${deliveryField('Notes','s-notes')}<fieldset style="border:1px solid var(--border);padding:12px"><legend>Projects (select one or more)</legend><div id="s-projects"></div></fieldset></div><div class="modal-footer"><button class="btn btn-danger" id="s-delete" onclick="deleteStakeholder()">Remove</button><button class="btn btn-primary" onclick="saveStakeholder()">Save Stakeholder</button></div></div>`;
   document.body.appendChild(modal);
@@ -1897,7 +1915,7 @@ let evidenceBuffer=[];
 function fillDeliveryForm(task){
   const d={...defaultDelivery(),...(task?.delivery||{})};
   evidenceBuffer=clone(d.evidence||[]);
-  const fields={type:'type',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
+  const fields={type:'type',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands','base-branch':'baseBranch',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
   for(const [id,key] of Object.entries(fields))document.getElementById('d-'+id).value=d[key]||'';
   const reviewer=document.getElementById('d-reviewer');
   reviewer.innerHTML='<option value="">Choose reviewer</option>'+members.map(m=>`<option value="${safe(m.id)}">${safe(m.name)}</option>`).join('');reviewer.value=d.reviewer;
@@ -1905,6 +1923,7 @@ function fillDeliveryForm(task){
   document.getElementById('d-review-summary').textContent=`Review: ${d.reviewStatus}${d.approval?' | Signed off by '+d.approval.name:''}${d.reviewNotes?' | '+d.reviewNotes:''}`;
   document.getElementById('d-github-links').innerHTML=[['Repository',d.repoUrl],['Pull Request',d.prUrl]].filter(([,url])=>url&&httpUrl(url)).map(([label,url])=>`<a href="${safe(url)}" target="_blank" rel="noopener noreferrer">Open ${label}</a>`).join(' | ');
   document.getElementById('d-brief-output').style.display='none';
+  renderAgentRunPanel(task);hideAgentConfirm();agentMsg('');
   ['d-evidence-text','d-evidence-url'].forEach(id=>document.getElementById(id).value='');
   renderEvidence();
 }
@@ -1918,7 +1937,7 @@ function refreshParentOptions(selected){
 function httpUrl(value){if(!value)return true;try{return ['http:','https:'].includes(new URL(value).protocol);}catch{return false;}}
 function readDeliveryForm(before){
   const d={...defaultDelivery(),...(before?.delivery||{})};
-  const fields={type:'type',parent:'parentId',reviewer:'reviewer',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
+  const fields={type:'type',parent:'parentId',reviewer:'reviewer',agent:'agentOwner','agent-status':'agentStatus',objective:'objective',criteria:'criteria',files:'files',constraints:'constraints',commands:'commands','base-branch':'baseBranch',repo:'repoUrl',branch:'branch',commit:'commit',pr:'prUrl','review-kind':'reviewKind',question:'reviewQuestion'};
   for(const [id,key] of Object.entries(fields))d[key]=document.getElementById('d-'+id).value.trim();
   if(!httpUrl(d.repoUrl)||!httpUrl(d.prUrl)){alert('Repository and PR links must be valid HTTP or HTTPS URLs.');return null;}
   d.evidence=clone(evidenceBuffer);
@@ -1993,7 +2012,7 @@ function renderDeliveryViews(){
   function tree(items,seen=new Set()) {return `<ul class="work-tree">${items.filter(t=>visible.has(t.id)&&!seen.has(t.id)).map(t=>{const next=new Set(seen);next.add(t.id);const r=rollup(t);return `<li><div class="delivery-row"><span class="delivery-chip">${WORK_LABELS[t.delivery?.type]||'Task'}</span><button class="btn btn-secondary btn-sm" data-open-work="${safe(t.id)}">${safe(t.title)}</button><span class="delivery-muted">${safe(STAT_LBL[t.status])} | ${r.done}/${r.total} leaf items done (${Math.round(r.done/r.total*100)}%)</span></div>${tree(tasks.filter(x=>x.delivery?.parentId===t.id),next)}</li>`;}).join('')}</ul>`;}
   document.getElementById('hierarchy-view').innerHTML=`<div class="delivery-row"><h2>Project Work Hierarchy</h2><button class="btn btn-primary" onclick="openModal()">Add Work Item</button></div><p class="delivery-muted">Project / Epic / Feature / User Story / Task. Existing tasks remain unparented until organized. Progress counts completed leaf items.</p>`+projects.filter(p=>!activeProjectId||p.id===activeProjectId).map(p=>`<section class="delivery-panel"><h3>${safe(p.name)}</h3><p class="delivery-muted">Stakeholders: ${safe(stakeholders.filter(s=>s.projectIds.includes(p.id)).map(s=>s.name).join(', ')||'None assigned')}</p>${tree(tasks.filter(t=>t.projectId===p.id&&!t.delivery?.parentId))}</section>`).join('')+(!activeProjectId?`<section class="delivery-panel"><h3>No Project</h3>${tree(tasks.filter(t=>!t.projectId&&!t.delivery?.parentId))}</section>`:'');
   const pending=filtered.filter(t=>t.delivery?.reviewStatus==='pending');document.getElementById('review-count').textContent=pending.length?`(${pending.length})`:'';
-  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p><p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div><div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
+  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p>${d.agentRun?`<p class="delivery-muted">${agentRunLinks(d.agentRun)}</p>`:''}<p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div><div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
   renderStakeholders();
   document.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
   document.querySelectorAll('[data-review-id]').forEach(b=>b.onclick=()=>decideReview(b.dataset.reviewId,b.dataset.decision,document.getElementById('review-note-'+b.dataset.reviewId).value));
@@ -2016,15 +2035,732 @@ async function loadDeliveryCloud(){
   stakeholders=[...byId.values()];persistJSON('emr-stakeholders',stakeholders);
   deliveryNotice('');
 }
+/* Project modules: each project owns an editable list of module names.
+   Stored on projects.modules (jsonb) once project_modules.sql is applied; until then kept per device. */
+const PROJECT_MODULES_KEY='emr-project-modules';
+let projectModulesCloudReady=false;
+let moduleBuffer=[];
+function uniqueNames(list){const seen=new Set(),out=[];for(const raw of list){const n=String(raw||'').trim();if(n&&!seen.has(n.toLowerCase())){seen.add(n.toLowerCase());out.push(n);}}return out;}
+function localModuleMap(){try{return JSON.parse(localStorage.getItem(PROJECT_MODULES_KEY)||'{}')||{};}catch{return {};}}
+// Only lists someone actually set (user edit, cloud or import) are kept; derived lists stay live.
+function persistLocalModules(){const map=localModuleMap(),ids=new Set(projects.map(p=>p.id));for(const id of Object.keys(map))if(!ids.has(id))delete map[id];for(const p of projects)if(Array.isArray(p.modules))map[p.id]=p.modules;localStorage.setItem(PROJECT_MODULES_KEY,JSON.stringify(map));}
+// A project's modules: its saved list, else the device copy, else the modules its tasks already use.
+function projectModules(p){
+  if(!p)return [];
+  if(Array.isArray(p.modules))return p.modules;
+  const local=localModuleMap()[p.id];
+  return Array.isArray(local)?uniqueNames(local):uniqueNames(tasks.filter(t=>t.projectId===p.id).map(t=>t.module));
+}
+function allModuleNames(){return uniqueNames([...projects.flatMap(projectModules),...tasks.map(t=>t.module)]);}
+function viewModuleNames(){const p=projects.find(p=>p.id===activeProjectId);return p?projectModules(p):allModuleNames();}
+function moduleOptions(names,selected,emptyLabel){
+  const list=[...names];if(selected&&!list.includes(selected))list.push(selected);
+  return `<option value="">${emptyLabel}</option>`+list.map(n=>`<option value="${safe(n)}"${n===selected?' selected':''}>${safe(n)}${names.includes(n)?'':' (not in project)'}</option>`).join('');
+}
+function populateModuleSelect(selected){
+  const sel=document.getElementById('f-module');if(!sel)return;
+  const cur=selected===undefined?sel.value:selected;
+  const p=projects.find(p=>p.id===document.getElementById('f-project').value);
+  sel.innerHTML=moduleOptions(p?projectModules(p):allModuleNames(),cur,'— No module —');
+  sel.value=cur||'';
+}
+function populateModuleFilter(){
+  const sel=document.getElementById('filter-module');if(!sel)return;
+  const cur=sel.value,names=viewModuleNames();
+  sel.innerHTML=moduleOptions(names,'', 'All Modules');
+  sel.value=names.includes(cur)?cur:'';
+}
+async function probeProjectModules(){
+  const {error}=await sb.from('projects').select('modules').limit(1);
+  projectModulesCloudReady=!error;
+  if(!projectModulesCloudReady)deliveryNotice('Project module lists are saved on this device only. Apply project_modules.sql in Supabase to share them with the team.');
+}
+function projectModuleChips(p){
+  const mods=projectModules(p),pt=tasks.filter(t=>t.projectId===p.id);
+  return `<div class="project-modules">${mods.length?mods.map(m=>`<span class="module-chip" title="${pt.filter(t=>t.module===m).length} task(s)">${safe(m)} <b>${pt.filter(t=>t.module===m).length}</b></span>`).join(''):'<span class="module-empty">No modules yet</span>'}<button class="module-edit" onclick="event.stopPropagation();openProjectModal('${safe(p.id)}','modules')">Edit modules</button></div>`;
+}
+/* Project modal: module editor */
+function fillModuleEditor(p){moduleBuffer=(p?projectModules(p):[]).map(n=>({orig:n,name:n,removed:false}));document.getElementById('p-module-new').value='';renderModuleEditor();}
+function moduleUsage(name){return editProjectId&&name?tasks.filter(t=>t.projectId===editProjectId&&t.module===name).length:0;}
+function renderModuleEditor(){
+  const el=document.getElementById('p-modules');
+  el.innerHTML=moduleBuffer.map((m,i)=>{const used=moduleUsage(m.orig);
+    return m.removed
+      ?`<div class="module-row-edit removed"><span>${safe(m.orig)}</span><span class="delivery-muted">${used?used+' task(s) will be set to No module':'Will be removed'}</span><button type="button" class="btn btn-secondary btn-sm" onclick="moduleBuffer[${i}].removed=false;renderModuleEditor()">Undo</button></div>`
+      :`<div class="module-row-edit"><input type="text" value="${safe(m.name)}" aria-label="Module name" oninput="moduleBuffer[${i}].name=this.value"><span class="delivery-muted">${used} task(s)</span><button type="button" class="btn btn-secondary btn-sm" aria-label="Remove ${safe(m.name)}" onclick="removeModuleRow(${i})">Remove</button></div>`;}).join('')||'<p class="delivery-muted">No modules yet. Add the areas of work for this project.</p>';
+}
+function addModuleRow(){const inp=document.getElementById('p-module-new'),name=inp.value.trim();if(!name)return;if(moduleBuffer.some(m=>!m.removed&&m.name.trim().toLowerCase()===name.toLowerCase())){inp.select();return;}moduleBuffer.push({orig:null,name,removed:false});inp.value='';renderModuleEditor();inp.focus();}
+function removeModuleRow(i){if(moduleBuffer[i].orig)moduleBuffer[i].removed=true;else moduleBuffer.splice(i,1);renderModuleEditor();}
+// Validates the editor and returns {modules, renames, removals} or an error string.
+function readModuleEditor(){
+  const kept=moduleBuffer.filter(m=>!m.removed).map(m=>({...m,name:m.name.trim()}));
+  if(kept.some(m=>!m.name))return 'Module names cannot be empty. Remove the empty row or give it a name.';
+  const names=kept.map(m=>m.name.toLowerCase());
+  if(new Set(names).size!==names.length)return 'Two modules have the same name.';
+  return {modules:kept.map(m=>m.name),renames:kept.filter(m=>m.orig&&m.orig!==m.name).map(m=>[m.orig,m.name]),removals:moduleBuffer.filter(m=>m.removed).map(m=>m.orig)};
+}
+// Applies renames/removals to the project's tasks. Returns the number of tasks changed.
+function applyModuleChanges(projectId,changes){
+  let n=0;
+  for(const t of tasks){
+    if(t.projectId!==projectId||!t.module)continue;
+    const before=t.module,rename=changes.renames.find(([from])=>from===before);
+    if(rename)t.module=rename[1];else if(changes.removals.includes(before))t.module='';
+    if(t.module!==before){n++;markDeliveryPending(t);recordEvent('task',t.id,'module_changed',{module:before},{module:t.module},{projectId});}
+  }
+  return n;
+}
+/* Markdown task import: parse a .md file into tasks, preview, then create them. */
+const TASK_MD_TEMPLATE=`# Project: LoyaltyFlow App
+
+## Module: Rewards Engine
+
+- [ ] Quick task with just a title
+- [ ] Quick task with options !High @Asif_Kidwai 3pts due:2026-12-15
+
+### Points ledger table
+- Priority: High
+- Status: Ready
+- Assignee: Asif Kidwai
+- Points: 5
+- Due: 2026-12-15
+- Type: Story
+- Acceptance:
+  - Every earn and burn event is stored
+  - Balance view sums the ledger correctly
+
+Any other text in a ### task becomes its description.
+
+## Module: Member App
+
+### Show points balance on home screen
+- Priority: Medium
+- Points: 3
+`;
+const MD_FIELD_KEYS={priority:'priority',assignee:'assignee',owner:'assignee',points:'points','story points':'points',sp:'points',estimate:'points',status:'status',due:'due','due date':'due',module:'module',type:'type',description:'desc',desc:'desc',notes:'notes',acceptance:'criteria','acceptance criteria':'criteria',criteria:'criteria',objective:'objective',files:'files'};
+const MD_STATUS={backlog:'backlog',todo:'backlog','to do':'backlog',requested:'feature',feature:'feature','features requested':'feature','feature requested':'feature',ready:'ready','ready for dev':'ready','ready for development':'ready','in progress':'inprogress',inprogress:'inprogress',doing:'inprogress',wip:'inprogress',testing:'testing',qa:'testing',review:'testing','in review':'testing',done:'done',complete:'done',completed:'done'};
+const MD_PRIORITY={low:'Low',p3:'Low',medium:'Medium',med:'Medium',normal:'Medium',p2:'Medium',high:'High',p1:'High',critical:'Critical',urgent:'Critical',p0:'Critical'};
+const MD_TYPES={epic:'epic',feature:'feature',story:'story','user story':'story',task:'task'};
+// Pure parser: no DOM, no global state. Returns raw items + per-item warnings.
+function parseTaskMarkdown(text){
+  const items=[],warnings=[];let project='',module='',cur=null,listKey='';
+  const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');
+  const finish=()=>{cur=null;listKey='';};
+  const newItem=(title,line,extra={})=>({title:title.trim(),project,module,fields:{},desc:[],criteria:[],line,...extra});
+  lines.forEach((raw,i)=>{
+    const line=i+1,trimmed=raw.trim();let m;
+    if(!trimmed)return;
+    if((m=trimmed.match(/^#\s+(.*)$/))){finish();const h=m[1].trim();const pm=h.match(/^project\s*:\s*(.+)$/i);if(pm){project=pm[1].trim();module='';}return;}
+    if((m=trimmed.match(/^##\s+(.*)$/))){finish();module=m[1].replace(/^module\s*:\s*/i,'').trim();return;}
+    if((m=trimmed.match(/^#{3,6}\s+(.*)$/))){const title=m[1].replace(/^task\s*:\s*/i,'').trim();if(!title){warnings.push(`Line ${line}: empty task heading skipped.`);finish();return;}cur=newItem(title,line,{kind:'block'});items.push(cur);listKey='';return;}
+    const bullet=raw.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/);
+    if(cur&&cur.kind==='block'){
+      const body=bullet?bullet[2]:trimmed;
+      const fm=body.match(/^\*{0,2}([A-Za-z ]{1,25}?)\*{0,2}\s*:\s*(.*)$/);
+      const key=fm&&MD_FIELD_KEYS[fm[1].trim().toLowerCase()];
+      if(key){listKey='';const val=fm[2].trim();if(['criteria','desc','notes'].includes(key)&&!val){listKey=key;return;}if(key==='criteria')cur.criteria.push(val);else if(key==='desc')cur.desc.push(val);else cur.fields[key]=val;return;}
+      if(listKey&&bullet&&bullet[1].length>0){const v=bullet[2].replace(/^\[[ xX]\]\s*/,'').trim();if(listKey==='criteria')cur.criteria.push(v);else if(listKey==='desc')cur.desc.push(v);else cur.fields.notes=(cur.fields.notes?cur.fields.notes+'\n':'')+v;return;}
+      listKey='';cur.desc.push(bullet?'- '+bullet[2]:trimmed);return;
+    }
+    if(bullet){
+      let body=bullet[2],done=false;const cb=body.match(/^\[([ xX])\]\s*(.*)$/);if(cb){done=cb[1].toLowerCase()==='x';body=cb[2];}
+      const item=newItem('',line,{kind:'quick'});
+      body=body.replace(/(^|\s)!(low|medium|med|high|critical|urgent|p[0-3])\b/i,(_,s,v)=>{item.fields.priority=v;return s;})
+        .replace(/(^|\s)@([\w.'-]+(?:_[\w.'-]+)*)/,(_,s,v)=>{item.fields.assignee=v.replace(/_/g,' ');return s;})
+        .replace(/(^|\s)(\d{1,3})\s*(?:pts?|points?|sp)\b/i,(_,s,v)=>{item.fields.points=v;return s;})
+        .replace(/(^|\s)due:\s*(\S+)/i,(_,s,v)=>{item.fields.due=v;return s;});
+      item.title=body.replace(/\s+/g,' ').trim();
+      if(done)item.fields.status='done';
+      if(!item.title){warnings.push(`Line ${line}: bullet without a title skipped.`);return;}
+      items.push(item);return;
+    }
+    warnings.push(`Line ${line}: text outside a task was ignored ("${trimmed.slice(0,40)}${trimmed.length>40?'...':''}").`);
+  });
+  return {items,warnings};
+}
+// Resolves parsed items against current projects/members/tasks into importable rows.
+function planTaskImport(parsed,opts={}){
+  const defaultProject=projects.find(p=>p.id===opts.defaultProjectId);
+  const byName=n=>projects.find(p=>p.name.trim().toLowerCase()===n.trim().toLowerCase());
+  const newProjects=new Map(),newModules=new Map(),seen=new Set();
+  const rows=parsed.items.map(it=>{
+    const w=[],f=it.fields;let projectId='',projectName='',isNewProject=false;
+    if(it.project){const p=byName(it.project);if(p){projectId=p.id;projectName=p.name;}else{projectName=it.project;isNewProject=true;newProjects.set(it.project.toLowerCase(),it.project);}}
+    else if(defaultProject){projectId=defaultProject.id;projectName=defaultProject.name;}
+    const module=(f.module||it.module||'').trim();
+    if(module&&projectName){const known=projectId?projectModules(projects.find(p=>p.id===projectId)):[];if(!known.some(m=>m.toLowerCase()===module.toLowerCase())){const k=projectName.toLowerCase();if(!newModules.has(k))newModules.set(k,{projectName,names:[]});const e=newModules.get(k);if(!e.names.some(n=>n.toLowerCase()===module.toLowerCase()))e.names.push(module);}}
+    let priority='Medium';if(f.priority){priority=MD_PRIORITY[f.priority.toLowerCase()]||'Medium';if(!MD_PRIORITY[f.priority.toLowerCase()])w.push(`Unknown priority "${f.priority}", using Medium.`);}
+    let status='backlog';if(f.status){const s=MD_STATUS[f.status.toLowerCase().replace(/\s+/g,' ')];if(!s)w.push(`Unknown status "${f.status}", using Backlog.`);else status=s;}
+    if(status==='done'){status='testing';w.push('Marked done: imported as Testing, since Done needs reviewer sign-off.');}
+    let assignee='';if(f.assignee){const a=f.assignee.trim().toLowerCase();const exact=members.find(m=>m.name.toLowerCase()===a);const first=members.filter(m=>m.name.toLowerCase().split(/\s+/)[0]===a);if(exact)assignee=exact.name;else if(first.length===1)assignee=first[0].name;else w.push(`No team member matches "${f.assignee}", left unassigned.`);}
+    let points=0;if(f.points){const n=parseInt(f.points,10);if(Number.isFinite(n)&&n>=0&&n<=100)points=n;else w.push(`Points "${f.points}" is not a number from 0 to 100.`);}
+    let due='';if(f.due){const ok=/^\d{4}-\d{2}-\d{2}$/.test(f.due)&&!isNaN(Date.parse(f.due+'T00:00:00Z'))&&new Date(f.due+'T00:00:00Z').toISOString().slice(0,10)===f.due;if(ok)due=f.due;else w.push(`Due date "${f.due}" must look like 2026-12-15.`);}
+    let type='task';if(f.type){type=MD_TYPES[f.type.toLowerCase()]||'task';if(!MD_TYPES[f.type.toLowerCase()])w.push(`Unknown type "${f.type}", using Task.`);}
+    if(type!=='task'&&!projectName){type='task';w.push('Epics, features and stories need a project, imported as Task.');}
+    const key=(projectName.toLowerCase())+'|'+it.title.toLowerCase();
+    const duplicate=tasks.some(t=>t.title.trim().toLowerCase()===it.title.toLowerCase()&&(t.projectId||'')===(projectId||''))&&!isNewProject;
+    const repeated=seen.has(key);seen.add(key);
+    if(repeated)w.push('Same title appears earlier in this file.');
+    if(it.title.length>200)w.push('Title is longer than 200 characters.');
+    return {line:it.line,title:it.title.slice(0,200),desc:it.desc.join('\n').trim(),projectId,projectName,isNewProject,module,priority,status,assignee,storyPoints:points,due,type,criteria:it.criteria.join('\n'),objective:f.objective||'',files:f.files||'',notes:f.notes||'',duplicate,skip:(duplicate&&opts.skipDuplicates!==false)||repeated,warnings:w};
+  });
+  return {rows,newProjects:[...newProjects.values()],newModules:[...newModules.values()],warnings:parsed.warnings};
+}
+// Creates projects, modules and tasks from a plan. Returns counts.
+function applyTaskImport(plan,source='markdown'){
+  const created=[],projectIds=new Map(projects.map(p=>[p.name.trim().toLowerCase(),p.id]));
+  let projectsCreated=0;
+  for(const name of plan.newProjects){if(projectIds.has(name.toLowerCase()))continue;const p={id:'proj-'+uid(),name,color:PROJECT_COLORS[projects.length%PROJECT_COLORS.length],desc:'',status:'active',icon:'📋',start:'',end:'',owner:'',notes:'Created by Markdown import.',modules:[]};projects.push(p);projectIds.set(name.toLowerCase(),p.id);projectsCreated++;}
+  for(const {projectName,names} of plan.newModules){const p=projects.find(p=>p.id===projectIds.get(projectName.toLowerCase()));if(p)p.modules=uniqueNames([...projectModules(p),...names]);}
+  const skipped=[];
+  for(const r of plan.rows){
+    if(r.skip){skipped.push(r);continue;}
+    const projectId=r.projectId||(r.projectName?projectIds.get(r.projectName.toLowerCase()):'')||'';
+    const p=projects.find(p=>p.id===projectId);
+    const module=r.module&&p?(projectModules(p).find(m=>m.toLowerCase()===r.module.toLowerCase())||r.module):r.module;
+    const t=normalizeTask({id:uid(),title:r.title,desc:r.desc,module,status:r.status,priority:r.priority,assignee:r.assignee,due:r.due,progress:0,storyPoints:r.storyPoints,sprintId:'',projectId,notes:r.notes,blockedBy:[],comments:[],delivery:{...defaultDelivery(),type:r.type,criteria:r.criteria,objective:r.objective,files:r.files}});
+    const issue=validateWorkItem(t);if(issue){skipped.push({...r,warnings:[...r.warnings,issue]});continue;}
+    tasks.push(t);markDeliveryPending(t);recordEvent('task',t.id,'imported',null,t,{source});created.push(t);
+  }
+  if(created.length)save();
+  if(created.length||projectsCreated||plan.newModules.length)saveProjects();
+  return {created,skipped,projectsCreated};
+}
+/* Import modal */
+let importPlan=null,importText='',importFileName='';
+function installImportUI(){
+  const css=document.createElement('style');css.textContent='#import-preview .list-table th{position:static;padding:6px 8px;font-size:.7rem}#import-preview .list-table td{padding:6px 8px;font-size:.8rem;vertical-align:top}#import-md-btn{margin-right:8px}';document.head.appendChild(css);
+  const btn=document.createElement('button');btn.className='btn btn-secondary';btn.id='import-md-btn';btn.textContent='Import .md';btn.onclick=()=>openImportModal();
+  document.getElementById('new-task-btn').before(btn);
+  const modal=document.createElement('div');modal.id='import-overlay';modal.className='overlay';modal.onclick=closeOnOverlay;
+  modal.innerHTML=`<div class="modal" style="width:860px;max-width:96vw"><div class="modal-header"><div class="modal-title">Import tasks from Markdown</div><button class="modal-close" onclick="closeImportModal()" aria-label="Close">✕</button></div>
+  <div class="modal-body">
+    <div class="delivery-row" style="align-items:flex-end"><div class="form-group" style="flex:1"><label for="import-file">Markdown file (.md)</label><input type="file" id="import-file" accept=".md,.markdown,.txt,text/markdown,text/plain" onchange="readImportFile(this.files[0])"></div><button type="button" class="btn btn-secondary btn-sm" onclick="downloadImportTemplate()">Download template</button></div>
+    <details class="delivery-details" style="margin:6px 0 12px"><summary>Or paste Markdown</summary><textarea id="import-paste" rows="8" placeholder="# Project: ...&#10;## Module: ...&#10;- [ ] Task title"></textarea><button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="importText=document.getElementById('import-paste').value;importFileName='pasted text';refreshImportPreview()">Preview pasted text</button></details>
+    <div class="form-row"><div class="form-group"><label for="import-default-project">Tasks without a "# Project:" heading go to</label><select id="import-default-project" onchange="refreshImportPreview()"></select></div><div class="form-group" style="justify-content:flex-end"><label class="delivery-check"><input type="checkbox" id="import-skip-dupes" checked onchange="refreshImportPreview()">Skip tasks that already exist (same title and project)</label></div></div>
+    <div id="import-preview"><p class="delivery-muted">Choose a file to see a preview. Nothing is saved until you click Import.</p></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-secondary" onclick="closeImportModal()">Close</button><button class="btn btn-primary" id="import-go" disabled onclick="runImport()">Import</button></div></div>`;
+  document.body.appendChild(modal);
+}
+function openImportModal(){
+  importPlan=null;importText='';importFileName='';
+  document.getElementById('import-file').value='';document.getElementById('import-paste').value='';
+  const sel=document.getElementById('import-default-project');
+  sel.innerHTML='<option value="">— No project —</option>'+projects.map(p=>`<option value="${safe(p.id)}">${safe(p.name)}</option>`).join('');sel.value=activeProjectId||'';
+  document.getElementById('import-preview').innerHTML='<p class="delivery-muted">Choose a file to see a preview. Nothing is saved until you click Import.</p>';
+  document.getElementById('import-go').disabled=true;document.getElementById('import-go').textContent='Import';
+  document.getElementById('import-overlay').classList.add('open');
+}
+function closeImportModal(){document.getElementById('import-overlay').classList.remove('open');}
+async function readImportFile(file){
+  if(!file)return;
+  if(file.size>1024*1024){document.getElementById('import-preview').innerHTML='<p style="color:var(--red)">That file is larger than 1 MB. Split it into smaller files.</p>';return;}
+  importText=await file.text();importFileName=file.name;refreshImportPreview();
+}
+function refreshImportPreview(){
+  const out=document.getElementById('import-preview'),go=document.getElementById('import-go');
+  if(!importText.trim()){out.innerHTML='<p class="delivery-muted">The file is empty.</p>';go.disabled=true;return;}
+  importPlan=planTaskImport(parseTaskMarkdown(importText),{defaultProjectId:document.getElementById('import-default-project').value,skipDuplicates:document.getElementById('import-skip-dupes').checked});
+  const p=importPlan,ready=p.rows.filter(r=>!r.skip),warnCount=p.rows.filter(r=>r.warnings.length).length+p.warnings.length;
+  const summary=[`<strong>${ready.length}</strong> task(s) ready to import from ${safe(importFileName)}`,p.rows.length-ready.length?`${p.rows.length-ready.length} skipped`:'',p.newProjects.length?`new project(s): ${p.newProjects.map(safe).join(', ')}`:'',p.newModules.length?`new module(s): ${p.newModules.map(m=>m.names.map(safe).join(', ')+' in '+safe(m.projectName)).join('; ')}`:'',warnCount?`${warnCount} warning(s)`:''].filter(Boolean).join(' · ');
+  const rows=p.rows.map(r=>`<tr style="${r.skip?'opacity:.45':''}"><td>${r.line}</td><td>${safe(r.title)}${r.skip?' <span class="delivery-chip">Skip</span>':''}</td><td>${safe(r.projectName||'—')}${r.isNewProject?' <span class="delivery-chip">new</span>':''}</td><td>${safe(r.module||'—')}</td><td>${safe(r.priority)}</td><td>${safe(STAT_LBL[r.status]||r.status)}</td><td>${safe(r.assignee||'—')}</td><td>${r.storyPoints||''}</td><td>${safe(r.due)}</td><td style="color:var(--yellow);font-size:.75rem">${r.duplicate?'Already on the board. ':''}${r.warnings.map(safe).join(' ')}</td></tr>`).join('');
+  out.innerHTML=`<p style="margin-bottom:10px">${summary}</p>${p.warnings.length?`<details class="delivery-details" style="margin-bottom:10px"><summary>${p.warnings.length} line(s) ignored</summary><ul style="font-size:.78rem;color:var(--muted);padding-left:18px">${p.warnings.map(w=>`<li>${safe(w)}</li>`).join('')}</ul></details>`:''}<div style="overflow:auto;max-height:46vh"><table class="list-table" style="width:100%;font-size:.8rem"><thead><tr><th>Line</th><th>Title</th><th>Project</th><th>Module</th><th>Priority</th><th>Status</th><th>Assignee</th><th>Pts</th><th>Due</th><th>Notes</th></tr></thead><tbody>${rows||'<tr><td colspan="10">No tasks found. Use ### headings or "- [ ]" bullets (see the template).</td></tr>'}</tbody></table></div>`;
+  go.disabled=!ready.length;go.textContent=ready.length?`Import ${ready.length} task${ready.length>1?'s':''}`:'Import';
+}
+function runImport(){
+  if(!importPlan)return;
+  const result=applyTaskImport(importPlan,'markdown:'+importFileName);
+  renderAll();
+  const projectIds=[...new Set(result.created.map(t=>t.projectId).filter(Boolean))];
+  document.getElementById('import-preview').innerHTML=`<p style="color:var(--green);margin-bottom:8px"><strong>Imported ${result.created.length} task(s).</strong>${result.projectsCreated?` Created ${result.projectsCreated} project(s).`:''}${result.skipped.length?` Skipped ${result.skipped.length}.`:''}</p>${result.skipped.filter(r=>!r.duplicate&&r.warnings.length).map(r=>`<p class="delivery-muted">Line ${r.line} "${safe(r.title)}": ${safe(r.warnings.at(-1))}</p>`).join('')}<button class="btn btn-primary btn-sm" onclick="closeImportModal();${projectIds.length===1?`setActiveProject('${safe(projectIds[0])}');`:''}switchTab('board')">View on Kanban board</button>`;
+  document.getElementById('import-go').disabled=true;importPlan=null;
+}
+function downloadImportTemplate(){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([TASK_MD_TEMPLATE],{type:'text/markdown'}));a.download='tasks-template.md';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},0);
+}
+/* Support tickets: intake (Markdown, email, intake API), rule-based scoring, and human-confirmed routing
+   to a Dev Agent or a Human Developer. Stored in pm_tickets once support_tickets.sql is applied. */
+const TICKETS_KEY='emr-tickets',TICKET_SETTINGS_KEY='emr-ticket-settings';
+let tickets=[],ticketsCloudReady=false,ticketFilter='open',ticketEditId=null,ticketDraftSource=null;
+const TICKET_PRIORITIES=['Low','Medium','High','Critical'];
+function defaultTicketSettings(){return {threshold:70,base:40,rules:[
+  {id:'steps',label:'Clear steps to reproduce',points:15},
+  {id:'expected',label:'Expected and actual behaviour described',points:10},
+  {id:'module',label:'Matches a known project module',points:10},
+  {id:'pinpoint',label:'Points to a specific screen, file or error',points:10},
+  {id:'criteria',label:'Has acceptance criteria',points:10},
+  {id:'repo',label:'Linked code repository',points:5},
+  {id:'small',label:'Small, contained change',points:15,keywords:['typo','spelling','wording','copy change','label','tooltip','placeholder','colour','color','css','styling','alignment','padding','margin','font','icon','broken link','validation message','error message text','button text','translation']},
+  {id:'vague',label:'Too vague to act on',points:-20},
+  {id:'large',label:'Large scope (new feature, redesign, migration)',points:-20,keywords:['new feature','feature request','redesign','migration','migrate','integration','integrate with','architecture','refactor','rewrite','overhaul','new module','performance']},
+  {id:'billing',label:'Touches billing or payments',points:-20,keywords:['billing','payment','refund','charge','invoice','stripe','subscription','pricing','payout']},
+  {id:'critical',label:'Critical priority',points:-10}],
+ blockers:[
+  {id:'phi',label:'Mentions patient data (PHI)',on:true,keywords:['patient record','phi','hipaa','date of birth','dob','ssn','social security','medical record','chart note','diagnosis','prescription history','lab result']},
+  {id:'security',label:'Security, login or permissions',on:true,keywords:['security','vulnerab','password','login','log in','sign in','permission','access control','authentication','token','breach','2fa','mfa']},
+  {id:'outage',label:'Outage or data loss',on:true,keywords:['outage','site down','system down','down for everyone','data loss','lost data','deleted all','not loading for anyone']}]};}
+let ticketSettings=defaultTicketSettings();
+function settingsVersion(s){let h=0;for(const c of JSON.stringify(s))h=(h*31+c.charCodeAt(0))|0;return (h>>>0).toString(36);}
+// Keyword starts at a word start; short keywords (like "phi", "dob") must also end at a word end.
+function kwRegex(list){const parts=(list||[]).map(k=>String(k).trim()).filter(Boolean).map(k=>k.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+(k.trim().length<=4?'(?![a-z0-9])':''));return parts.length?new RegExp('(^|[^a-z0-9])('+parts.join('|')+')','i'):null;}
+function ticketText(t){return [t.title,t.description,t.steps,t.expected,t.actual,t.criteria,t.files,(t.tags||[]).join(' ')].filter(Boolean).join('\n');}
+// Pure: no DOM or storage. ctx.modules = known module names for the ticket's project.
+function scoreTicket(t,settings=ticketSettings,ctx={}){
+  const text=ticketText(t),lower=text.toLowerCase(),reasons=[],blocked=[];
+  const has=v=>!!String(v||'').trim();
+  const numbered=(String(t.description||'').match(/^\s*\d+[.)]\s+\S/gm)||[]).length>=2;
+  const checks={
+    steps:has(t.steps)||numbered||/steps to reproduce/i.test(text),
+    expected:(has(t.expected)&&has(t.actual))||(/\bexpected\b/i.test(text)&&/\b(actual|instead|but it|currently)\b/i.test(text)),
+    module:has(t.module)&&(ctx.modules||[]).some(m=>m.toLowerCase()===String(t.module).trim().toLowerCase()),
+    pinpoint:has(t.files)||/(error|exception|stack trace|\.(js|ts|jsx|tsx|css|html|py)\b|line \d+|\b(on|in) the [\w\s]{1,30}(page|screen|form|modal|button|field)\b)/i.test(text),
+    criteria:has(t.criteria),
+    repo:/^https?:\/\/(www\.)?github\.com\/[\w-]+\/[\w.-]+/i.test(String(t.repoUrl||'')),
+    vague:false,
+    critical:t.priority==='Critical'};
+  // Vague = too short, or nothing concrete to act on (no steps, expected/actual, location, criteria or small-change signal).
+  const small=settings.rules.find(r=>r.id==='small');
+  checks.vague=text.replace(/\s+/g,' ').trim().length<40||!(checks.steps||checks.expected||checks.pinpoint||checks.criteria||(small&&kwRegex(small.keywords)?.test(lower)));
+  let value=Number(settings.base)||0;
+  for(const r of settings.rules){
+    if(r.on===false)continue;
+    const hit=r.keywords?!!kwRegex(r.keywords)?.test(lower):!!checks[r.id];
+    if(hit&&Number(r.points)){value+=Number(r.points);reasons.push({id:r.id,label:r.label,points:Number(r.points)});}
+  }
+  for(const b of settings.blockers){if(b.on!==false&&kwRegex(b.keywords)?.test(lower)){blocked.push(b.id);reasons.push({id:b.id,label:b.label,points:0,blocker:true});}}
+  value=Math.max(0,Math.min(100,Math.round(value)));
+  return {value,threshold:Number(settings.threshold),recommendation:!blocked.length&&value>=Number(settings.threshold)?'agent':'human',blocked,reasons,version:settingsVersion(settings),computedAt:new Date().toISOString()};
+}
+function ticketModules(t){const p=projects.find(p=>p.id===t.projectId);return p?projectModules(p):allModuleNames();}
+function rescoreTicket(t){t.score=scoreTicket(t,ticketSettings,{modules:ticketModules(t)});if(t.status==='new')t.status='scored';return t;}
+const ROUTE_LABEL={agent:'Dev Agent',human:'Human Developer'};
+/* Normalized ticket (same shape the /api/tickets intake accepts). */
+function normalizeTicketInput(x,source){
+  const s=v=>String(v??'').trim();
+  const pr=TICKET_PRIORITIES.find(p=>p.toLowerCase()===s(x.priority).toLowerCase())||'Medium';
+  const proj=x.projectId&&projects.find(p=>p.id===x.projectId)||(s(x.project)&&projects.find(p=>p.name.trim().toLowerCase()===s(x.project).toLowerCase()));
+  return {id:x.id||('t-'+uid()),externalId:s(x.externalId),source:s(x.source||source||'manual').toLowerCase().replace(/[^a-z0-9:_-]/g,'-')||'manual',sourceUrl:/^https?:\/\//i.test(s(x.sourceUrl))?s(x.sourceUrl):'',
+    title:s(x.title).slice(0,200),description:s(x.description),steps:s(x.steps),expected:s(x.expected),actual:s(x.actual),criteria:s(x.criteria),files:s(x.files),repoUrl:s(x.repoUrl),
+    priority:pr,projectId:proj?proj.id:'',projectName:proj?'':s(x.project),module:s(x.module),tags:Array.isArray(x.tags)?x.tags.map(s).filter(Boolean).slice(0,20):[],
+    reporter:{name:s(x.reporter?.name||x.reporterName),email:s(x.reporter?.email||x.reporterEmail)},customer:s(x.customer),
+    receivedAt:s(x.receivedAt)||new Date().toISOString(),status:'new',score:null,routing:null,notes:s(x.notes),updatedAt:new Date().toISOString()};
+}
+/* Email: raw text with optional headers, or a saved .eml file. */
+function decodeQP(s){return s.replace(/=\r?\n/g,'').replace(/=([0-9A-F]{2})/gi,(_,h)=>String.fromCharCode(parseInt(h,16)));}
+function parseEmailToTicket(raw){
+  const text=String(raw||'').replace(/\r\n?/g,'\n');
+  const split=text.match(/^([\s\S]*?)\n\n([\s\S]*)$/);
+  const head=split&&/^[A-Za-z-]+:\s/m.test(split[1])&&/^(from|subject|date|to):/im.test(split[1])?split[1]:'';
+  let body=head?split[2]:text;
+  const headers={};head.replace(/\n[ \t]+/g,' ').split('\n').forEach(l=>{const m=l.match(/^([A-Za-z-]+):\s*(.*)$/);if(m)headers[m[1].toLowerCase()]=m[2].trim();});
+  const boundary=(headers['content-type']||'').match(/boundary="?([^";]+)"?/i)?.[1];
+  if(boundary){const parts=body.split('--'+boundary);const plain=parts.find(p=>/content-type:\s*text\/plain/i.test(p))||parts.find(p=>/content-type:\s*text\/html/i.test(p))||'';const pm=plain.replace(/^\n+/,'').match(/^([\s\S]*?)\n\n([\s\S]*)$/);if(pm){body=/quoted-printable/i.test(pm[1])?decodeQP(pm[2]):pm[2];if(/text\/html/i.test(pm[1]))body=body.replace(/<br\s*\/?>/gi,'\n').replace(/<\/p>/gi,'\n\n').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');}}
+  else if(/quoted-printable/i.test(headers['content-transfer-encoding']||''))body=decodeQP(body);
+  // Drop quoted replies and signatures.
+  const lines=body.split('\n');const cut=lines.findIndex(l=>/^(>|On .+wrote:$|-----Original Message-----|From: .+@|-- ?$)/.test(l.trim()));
+  body=(cut>0?lines.slice(0,cut):lines).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+  const from=headers.from||'';const fm=from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/)||[null,'',from.match(/[\w.+-]+@[\w.-]+/)?.[0]||''];
+  const subject=(headers.subject||'').replace(/^((re|fw|fwd):\s*)+/i,'').trim();
+  const date=headers.date&&!isNaN(Date.parse(headers.date))?new Date(headers.date).toISOString():'';
+  const firstLine=body.split('\n').find(l=>l.trim())||'';
+  return {title:(subject||firstLine).slice(0,200),description:body,reporter:{name:(fm[1]||'').trim(),email:(fm[2]||'').trim()},receivedAt:date,externalId:(headers['message-id']||'').replace(/[<>]/g,'').slice(0,120),source:'email',
+    priority:/urgent|asap|critical/i.test(subject+' '+(headers.importance||'')+' '+(headers['x-priority']||''))?'High':'Medium'};
+}
+/* Markdown: one or more "# Ticket: Title" blocks. */
+const TICKET_MD_FIELDS={reporter:'reporter',from:'reporter',priority:'priority',project:'project',module:'module',source:'source','source id':'externalId','external id':'externalId',id:'externalId',link:'sourceUrl',url:'sourceUrl',repo:'repoUrl',repository:'repoUrl',files:'files',customer:'customer',clinic:'customer',tags:'tags',received:'receivedAt',date:'receivedAt'};
+const TICKET_MD_SECTIONS={description:'description',details:'description',summary:'description','steps to reproduce':'steps',steps:'steps',reproduce:'steps',expected:'expected','expected behaviour':'expected','expected behavior':'expected',actual:'actual','actual behaviour':'actual','actual behavior':'actual','acceptance criteria':'criteria',acceptance:'criteria',criteria:'criteria',notes:'notes'};
+const TICKET_MD_TEMPLATE=`# Ticket: Booking page shows the wrong time zone
+- Reporter: Jane Doe <jane@example-clinic.com>
+- Priority: High
+- Project: Booking Widget Integration
+- Module: Appointments
+- Source: Zendesk
+- Source ID: 4821
+- Link: https://example.zendesk.com/agent/tickets/4821
+- Repo: https://github.com/prosper-health/booking-widget
+- Files: src/booking/time.js
+
+Patients in Arizona see appointment times one hour off on the booking page.
+
+## Steps to reproduce
+1. Set the clinic time zone to America/Phoenix
+2. Open the booking page in March
+3. Pick any provider
+
+## Expected
+Times match the clinic's local time.
+
+## Actual
+Times are shown one hour later.
+
+## Acceptance criteria
+- Times match the clinic time zone all year
+- A unit test covers a non-DST time zone
+
+# Ticket: Typo on the intake form submit button
+- Priority: Low
+- Module: Patient Registration
+
+The submit button on the intake form says "Sumbit". It should say "Submit".
+`;
+function parseTicketMarkdown(text){
+  const out=[],warnings=[];let cur=null,section='';
+  String(text||'').replace(/\r\n?/g,'\n').split('\n').forEach((raw,i)=>{
+    const line=raw.trim();let m;
+    if((m=line.match(/^#\s+(?:ticket\s*:\s*)?(.+)$/i))&&!line.startsWith('##')){cur={title:m[1].trim(),_line:i+1,description:[],steps:[],expected:[],actual:[],criteria:[],notes:[]};section='';out.push(cur);return;}
+    if(!cur){if(line)warnings.push(`Line ${i+1}: text before the first "# Ticket:" heading was ignored.`);return;}
+    if((m=line.match(/^#{2,4}\s+(.+)$/))){section=TICKET_MD_SECTIONS[m[1].trim().toLowerCase().replace(/:$/,'')]||'description';return;}
+    if(!section&&(m=line.match(/^[-*]\s*([A-Za-z ]{2,20}?)\s*:\s*(.+)$/))&&TICKET_MD_FIELDS[m[1].trim().toLowerCase()]){
+      const k=TICKET_MD_FIELDS[m[1].trim().toLowerCase()],v=m[2].trim();
+      if(k==='reporter'){const r=v.match(/^(.*?)\s*<([^>]+)>$/);cur.reporter={name:r?r[1].trim():(v.includes('@')?'':v),email:r?r[2].trim():(v.includes('@')?v:'')};}
+      else if(k==='tags')cur.tags=v.split(',').map(x=>x.trim()).filter(Boolean);
+      else cur[k]=v;return;}
+    const target=section||'description';if(Array.isArray(cur[target]))cur[target].push(raw.replace(/\s+$/,''));
+  });
+  const items=out.map(t=>{const o={...t};for(const k of ['description','steps','expected','actual','criteria','notes'])o[k]=t[k].join('\n').replace(/^\n+|\n+$/g,'');if(!o.title)warnings.push(`Line ${t._line}: ticket without a title skipped.`);return o;}).filter(t=>t.title);
+  return {items,warnings};
+}
+function ticketDuplicate(t){return tickets.find(x=>x.id!==t.id&&((t.externalId&&x.source===t.source&&x.externalId===t.externalId)||(x.title.trim().toLowerCase()===t.title.trim().toLowerCase()&&(x.reporter?.email||'')===(t.reporter?.email||'')&&x.status!=='dismissed')));}
+/* Storage and sync */
+function loadTicketsLocal(){try{tickets=JSON.parse(localStorage.getItem(TICKETS_KEY)||'[]')||[];}catch{tickets=[];}try{const s=JSON.parse(localStorage.getItem(TICKET_SETTINGS_KEY)||'null');if(s&&Array.isArray(s.rules))ticketSettings=s;}catch{}}
+function persistTickets(){localStorage.setItem(TICKETS_KEY,JSON.stringify(tickets));}
+async function syncTicket(t){if(!ticketsCloudReady||typeof sb==='undefined'||!sb)return;const {error}=await sb.from('pm_tickets').upsert({id:t.id,ticket:t,updated_at:t.updatedAt});if(error)deliveryNotice('Ticket saved on this device; cloud sync failed: '+error.message);}
+function saveTicket(t){t.updatedAt=new Date().toISOString();const i=tickets.findIndex(x=>x.id===t.id);if(i>-1)tickets[i]=t;else tickets.unshift(t);persistTickets();syncTicket(t);}
+async function saveTicketSettings(s){ticketSettings=s;localStorage.setItem(TICKET_SETTINGS_KEY,JSON.stringify(s));if(ticketsCloudReady){const {error}=await sb.from('pm_settings').upsert({id:'ticket_scoring',value:s,updated_at:new Date().toISOString()});if(error)deliveryNotice('Scoring settings saved on this device; cloud sync failed: '+error.message);}}
+// Score anything new (from the API or another board) and any open ticket scored under older settings.
+function scorePendingTickets(){const v=settingsVersion(ticketSettings);let n=0;for(const t of tickets){if(t.status==='new'||(t.status==='scored'&&t.score?.version!==v)){rescoreTicket(t);saveTicket(t);n++;}}return n;}
+async function loadTicketsCloud(){
+  loadTicketsLocal();
+  const [tr,sr]=await Promise.all([sb.from('pm_tickets').select('*'),sb.from('pm_settings').select('*').eq('id','ticket_scoring')]);
+  if(tr.error||sr.error){ticketsCloudReady=false;deliveryNotice('Support tickets are saved on this device only. Apply support_tickets.sql in Supabase to share them with the team.');return;}
+  ticketsCloudReady=true;
+  if(sr.data?.[0]?.value?.rules)ticketSettings=sr.data[0].value;localStorage.setItem(TICKET_SETTINGS_KEY,JSON.stringify(ticketSettings));
+  const byId=new Map((tr.data||[]).map(r=>[r.id,r.ticket]));
+  for(const local of tickets){const remote=byId.get(local.id);if(!remote||(local.updatedAt||'')>(remote.updatedAt||'')){byId.set(local.id,local);syncTicket(local);}}
+  tickets=[...byId.values()].sort((a,b)=>(b.receivedAt||'').localeCompare(a.receivedAt||''));persistTickets();
+}
+async function refreshTicketsFromCloud(){if(!ticketsCloudReady)return;const {data,error}=await sb.from('pm_tickets').select('*');if(error||!data)return;const local=new Map(tickets.map(t=>[t.id,t]));tickets=data.map(r=>{const l=local.get(r.id);return l&&(l.updatedAt||'')>(r.ticket.updatedAt||'')?l:r.ticket;}).sort((a,b)=>(b.receivedAt||'').localeCompare(a.receivedAt||''));persistTickets();scorePendingTickets();renderAll();}
+/* Routing: a person confirms; the ticket becomes a work item for the chosen owner. */
+function ticketToTaskDescription(t){
+  const parts=[t.description];
+  if(t.steps)parts.push('Steps to reproduce:\n'+t.steps);
+  if(t.expected)parts.push('Expected:\n'+t.expected);
+  if(t.actual)parts.push('Actual:\n'+t.actual);
+  const who=[t.reporter?.name,t.reporter?.email&&`<${t.reporter.email}>`].filter(Boolean).join(' ');
+  parts.push(`From support ticket${t.externalId?' '+t.externalId:''} (${t.source})${who?' reported by '+who:''}${t.sourceUrl?': '+t.sourceUrl:''}`);
+  return parts.filter(Boolean).join('\n\n');
+}
+// Returns '' on success or an error message.
+function routeTicket(id,route,opts={}){
+  const t=tickets.find(x=>x.id===id);if(!t)return 'Ticket not found.';
+  if(t.status==='routed')return 'This ticket has already been routed.';
+  if(!['agent','human'].includes(route))return 'Choose Dev Agent or Human Developer.';
+  if(!t.score)rescoreTicket(t);
+  const overridden=route!==t.score.recommendation,note=String(opts.note||'').trim();
+  if(overridden&&!note)return `Add a note explaining why you are overriding the recommendation (${ROUTE_LABEL[t.score.recommendation]}).`;
+  if(route==='human'&&!opts.assignee)return 'Choose the developer who will own this ticket.';
+  if(route==='agent'&&!opts.reviewer)return 'Choose the human reviewer for the agent\'s work.';
+  if(route==='agent'&&t.score.blocked.length)return 'Blocked tickets (patient data, security or outages) must go to a Human Developer.';
+  const reviewer=members.find(m=>m.id===opts.reviewer);
+  const task=normalizeTask({id:uid(),title:t.title,desc:ticketToTaskDescription(t),module:t.module,status:'ready',priority:t.priority,
+    assignee:route==='human'?opts.assignee:(opts.assignee||reviewer?.name||''),due:'',progress:0,storyPoints:0,sprintId:'',projectId:t.projectId||'',notes:t.notes||'',blockedBy:[],comments:[],
+    delivery:{...defaultDelivery(),type:'task',reviewer:opts.reviewer||'',objective:t.title,criteria:t.criteria||'The problem described in the ticket no longer occurs.',files:t.files||'',repoUrl:t.repoUrl||'',
+      agentOwner:route==='agent'?'Claude Code (GitHub Actions)':'',ticketId:t.id,route}});
+  const issue=validateWorkItem(task);if(issue)return issue;
+  tasks.push(task);markDeliveryPending(task);recordEvent('task',task.id,'created_from_ticket',null,task,{ticketId:t.id,route,overridden});save();
+  t.status='routed';t.routing={decision:route,recommended:t.score.recommendation,score:t.score.value,overridden,note,by:currentUser,at:new Date().toISOString(),taskId:task.id};
+  saveTicket(t);return '';
+}
+function dismissTicket(id,note){const t=tickets.find(x=>x.id===id);if(!t||t.status==='routed')return 'Only open tickets can be dismissed.';if(!String(note||'').trim())return 'Add a short note saying why it is dismissed (duplicate, not a bug, answered by support...).';t.status='dismissed';t.routing={decision:'dismissed',note:String(note).trim(),by:currentUser,at:new Date().toISOString()};saveTicket(t);return '';}
+function reopenTicket(id){const t=tickets.find(x=>x.id===id);if(!t||t.status!=='dismissed')return;t.status='scored';t.routing=null;rescoreTicket(t);saveTicket(t);}
+/* Support Tickets tab UI */
+let ticketQuery='';
+function ticketScoreClass(t){if(!t.score)return '';if(t.score.blocked.length)return 'blocked';return t.score.recommendation==='agent'?'agent':'human';}
+function ticketReasons(t){return (t.score?.reasons||[]).map(r=>`<li class="${r.blocker?'tr-block':r.points>0?'tr-plus':'tr-minus'}"><span>${r.blocker?'Always human':(r.points>0?'+':'')+r.points}</span>${safe(r.label)}</li>`).join('')||'<li>No signals found.</li>';}
+function memberOptions(sel,blank){return `<option value="">${blank}</option>`+members.map(m=>`<option value="${safe(m.id)}"${m.id===sel?' selected':''}>${safe(m.name)}</option>`).join('');}
+function renderTickets(){
+  const el=document.getElementById('tickets-view');if(!el)return;
+  // Don't wipe a decision someone is typing when another change re-renders the board.
+  const ae=document.activeElement;if(el.contains(ae)&&ae.matches('input,select,textarea')&&ae.id!=='ticket-search'){const n=tickets.filter(t=>t.status==='new'||t.status==='scored').length;document.getElementById('ticket-count').textContent=n?`(${n})`:'';return;}
+  const open=tickets.filter(t=>t.status==='new'||t.status==='scored');
+  document.getElementById('ticket-count').textContent=open.length?`(${open.length})`:'';
+  const agentN=open.filter(t=>t.score?.recommendation==='agent').length;
+  el.innerHTML=`<div class="delivery-row"><h2>Support Tickets</h2><div class="delivery-actions"><button class="btn btn-secondary" onclick="openTicketEmail()">From email</button><button class="btn btn-secondary" onclick="openTicketImport()">Import .md</button><button class="btn btn-secondary" onclick="openTicketSettings()">Scoring</button><button class="btn btn-primary" onclick="openTicketEditor()">+ Ticket</button></div></div>
+  <p class="delivery-muted">Each ticket is scored for how safely a Dev Agent could fix it (0–100, agent at ${safe(ticketSettings.threshold)} or above). A person confirms or overrides every assignment.${ticketsCloudReady?'':' Tickets are saved on this device only until support_tickets.sql is applied.'}</p>
+  <div class="ticket-bar"><div class="ticket-tabs" role="tablist">${[['open',`Awaiting decision (${open.length})`],['routed','Routed'],['dismissed','Dismissed'],['all','All']].map(([k,l])=>`<button role="tab" aria-selected="${ticketFilter===k}" class="ticket-tab${ticketFilter===k?' on':''}" onclick="ticketFilter='${k}';renderTickets()">${l}</button>`).join('')}</div><input id="ticket-search" class="search" placeholder="Search tickets" aria-label="Search tickets" value="${safe(ticketQuery)}" oninput="ticketQuery=this.value;renderTicketList()"><span class="delivery-muted">${agentN} recommended for the Dev Agent · ${open.length-agentN} for developers</span></div>
+  <div id="ticket-list"></div>`;
+  renderTicketList();
+}
+function renderTicketList(){
+  const el=document.getElementById('ticket-list');if(!el)return;
+  const q=ticketQuery.trim().toLowerCase();
+  const list=tickets.filter(t=>(ticketFilter==='all'||(ticketFilter==='open'?(t.status==='new'||t.status==='scored'):t.status===ticketFilter))&&(!activeProjectId||t.projectId===activeProjectId||!t.projectId)&&(!q||ticketText(t).toLowerCase().includes(q)||(t.reporter?.name||'').toLowerCase().includes(q)||(t.reporter?.email||'').toLowerCase().includes(q)));
+  el.innerHTML=list.map(ticketCard).join('')||`<div class="delivery-panel">${tickets.length?'No tickets match this view.':'No tickets yet. Add one with + Ticket, paste an email with From email, or import a Markdown file.'}</div>`;
+  el.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
+  el.querySelectorAll('[data-route]').forEach(b=>b.onclick=()=>{const id=b.dataset.ticket,err=routeTicket(id,b.dataset.route,{assignee:document.getElementById('tk-assignee-'+id)?.value,reviewer:document.getElementById('tk-reviewer-'+id)?.value,note:document.getElementById('tk-note-'+id)?.value});if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderAll();});
+  el.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>{const id=b.dataset.dismiss,err=dismissTicket(id,document.getElementById('tk-note-'+id)?.value);if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderTickets();});
+}
+function ticketCard(t){
+  const s=t.score,cls=ticketScoreClass(t),rec=s?.recommendation,p=projects.find(p=>p.id===t.projectId);
+  const meta=[t.source,t.reporter?.name||t.reporter?.email,t.receivedAt&&new Date(t.receivedAt).toLocaleDateString(),t.priority,p?.name||t.projectName,t.module].filter(Boolean).map(safe).join(' · ');
+  const dup=(t.status==='new'||t.status==='scored')&&ticketDuplicate(t);
+  const decided=t.status==='routed'?`<p class="ticket-decided">Routed to <strong>${safe(ROUTE_LABEL[t.routing.decision])}</strong> by ${safe(t.routing.by)} on ${safe(new Date(t.routing.at).toLocaleDateString())}${t.routing.overridden?` (overrode ${safe(ROUTE_LABEL[t.routing.recommended])}: ${safe(t.routing.note)})`:''}. <button class="btn btn-secondary btn-sm" data-open-work="${safe(t.routing.taskId)}">Open work item</button></p>`
+    :t.status==='dismissed'?`<p class="ticket-decided">Dismissed by ${safe(t.routing?.by)}: ${safe(t.routing?.note)} <button class="btn btn-secondary btn-sm" onclick="reopenTicket('${safe(t.id)}');renderTickets()">Reopen</button></p>`
+    :`<div class="ticket-decide"><div class="form-row"><div class="form-group"><label for="tk-assignee-${safe(t.id)}">Developer (owner)</label><select id="tk-assignee-${safe(t.id)}"><option value="">Choose developer</option>${members.map(m=>`<option value="${safe(m.name)}">${safe(m.name)}</option>`).join('')}</select></div><div class="form-group"><label for="tk-reviewer-${safe(t.id)}">Reviewer for agent work</label><select id="tk-reviewer-${safe(t.id)}">${memberOptions('','Choose reviewer')}</select></div></div>
+      <div class="form-group"><label for="tk-note-${safe(t.id)}">Note${rec?` (required to override or dismiss)`:''}</label><input id="tk-note-${safe(t.id)}" type="text" placeholder="Why, in a sentence"></div>
+      <p class="ticket-msg" id="tk-msg-${safe(t.id)}" role="alert"></p>
+      <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
+  return `<article class="delivery-panel ticket ${cls}"><div class="ticket-head"><div class="ticket-score ${cls}" title="Agent suitability score"><b>${s?s.value:'–'}</b><span>${s?'/ 100':'unscored'}</span></div><div class="ticket-main"><h3>${safe(t.title)}</h3><p class="delivery-muted">${meta}${t.sourceUrl&&httpUrl(t.sourceUrl)?` · <a href="${safe(t.sourceUrl)}" target="_blank" rel="noopener noreferrer">Original ticket</a>`:''}</p>
+    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}</p></div></div>
+    <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
+    ${decided}</article>`;
+}
+/* Ticket editor (new, edit, from email) with live score */
+function ticketFormValues(){const v=id=>document.getElementById(id).value;return {title:v('tk-title'),description:v('tk-desc'),steps:v('tk-steps'),expected:v('tk-expected'),actual:v('tk-actual'),criteria:v('tk-criteria'),priority:v('tk-priority'),projectId:v('tk-project'),module:v('tk-module'),files:v('tk-files'),repoUrl:v('tk-repo'),reporter:{name:v('tk-rname'),email:v('tk-remail')},source:v('tk-source'),externalId:v('tk-extid'),sourceUrl:v('tk-surl')};}
+function ticketLivePreview(){const x=normalizeTicketInput(ticketFormValues());const s=scoreTicket(x,ticketSettings,{modules:ticketModules(x)});document.getElementById('tk-live').innerHTML=`<div class="ticket-score ${s.blocked.length?'blocked':s.recommendation}"><b>${s.value}</b><span>/ 100</span></div><div><strong>${s.blocked.length?'Human Developer (blocked)':'Recommended: '+ROUTE_LABEL[s.recommendation]}</strong><ul class="ticket-reasons">${ticketReasons({score:s})}</ul></div>`;}
+function ticketModuleSelect(sel){const p=projects.find(p=>p.id===document.getElementById('tk-project').value);document.getElementById('tk-module').innerHTML=moduleOptions(p?projectModules(p):allModuleNames(),sel||'','— No module —');document.getElementById('tk-module').value=sel||'';}
+function openTicketEditor(id,draft){
+  ticketEditId=id||null;const t=id?tickets.find(x=>x.id===id):normalizeTicketInput({...(draft||{}),projectId:draft?.projectId||activeProjectId,title:draft?.title||''},draft?.source||'manual');
+  document.getElementById('tk-modal-title').textContent=id?'Edit ticket':(draft?.source==='email'?'New ticket from email':'New ticket');
+  const set=(k,v)=>{document.getElementById(k).value=v||'';};
+  set('tk-title',t.title);set('tk-desc',t.description);set('tk-steps',t.steps);set('tk-expected',t.expected);set('tk-actual',t.actual);set('tk-criteria',t.criteria);set('tk-files',t.files);set('tk-repo',t.repoUrl);set('tk-rname',t.reporter?.name);set('tk-remail',t.reporter?.email);set('tk-source',t.source);set('tk-extid',t.externalId);set('tk-surl',t.sourceUrl);
+  document.getElementById('tk-priority').innerHTML=TICKET_PRIORITIES.map(p=>`<option${p===t.priority?' selected':''}>${p}</option>`).join('');document.getElementById('tk-priority').value=t.priority;
+  document.getElementById('tk-project').innerHTML='<option value="">— No project —</option>'+projects.map(p=>`<option value="${safe(p.id)}">${safe(p.name)}</option>`).join('');document.getElementById('tk-project').value=t.projectId||'';
+  ticketModuleSelect(t.module);document.getElementById('tk-error').style.display='none';ticketDraftSource=t;
+  ticketLivePreview();document.getElementById('ticket-overlay').classList.add('open');document.getElementById('tk-title').focus();
+}
+function closeTicketEditor(){document.getElementById('ticket-overlay').classList.remove('open');ticketEditId=null;}
+function saveTicketEditor(){
+  const vals=ticketFormValues(),err=document.getElementById('tk-error');
+  if(!vals.title.trim()){err.textContent='A ticket needs a title.';err.style.display='block';return;}
+  if(vals.sourceUrl&&!httpUrl(vals.sourceUrl)||vals.repoUrl&&!httpUrl(vals.repoUrl)){err.textContent='Links must start with http:// or https://';err.style.display='block';return;}
+  const before=ticketEditId&&tickets.find(x=>x.id===ticketEditId);
+  const t=normalizeTicketInput({...vals,id:before?.id||ticketDraftSource?.id,receivedAt:before?.receivedAt||ticketDraftSource?.receivedAt},vals.source||'manual');
+  if(before){t.status=before.status==='new'?'scored':before.status;t.routing=before.routing;}
+  if(t.status!=='routed')rescoreTicket(t);else t.score=before.score;
+  saveTicket(t);closeTicketEditor();ticketFilter=t.status==='routed'?'routed':'open';switchTab('tickets');
+}
+/* From email */
+function openTicketEmail(){document.getElementById('tke-raw').value='';document.getElementById('tke-file').value='';document.getElementById('tke-error').style.display='none';document.getElementById('ticket-email-overlay').classList.add('open');document.getElementById('tke-raw').focus();}
+async function readTicketEmailFile(f){if(!f)return;if(f.size>2*1024*1024){const e=document.getElementById('tke-error');e.textContent='That email file is larger than 2 MB.';e.style.display='block';return;}document.getElementById('tke-raw').value=await f.text();}
+function useTicketEmail(){const raw=document.getElementById('tke-raw').value,e=document.getElementById('tke-error');if(!raw.trim()){e.textContent='Paste an email or choose a .eml file first.';e.style.display='block';return;}const d=parseEmailToTicket(raw);document.getElementById('ticket-email-overlay').classList.remove('open');openTicketEditor(null,d);}
+/* Markdown import */
+let ticketImportPlan=null;
+function openTicketImport(){ticketImportPlan=null;document.getElementById('tki-file').value='';document.getElementById('tki-paste').value='';document.getElementById('tki-preview').innerHTML='<p class="delivery-muted">Choose a file or paste Markdown to see a preview. Nothing is saved until you click Import.</p>';const go=document.getElementById('tki-go');go.disabled=true;go.textContent='Import';document.getElementById('ticket-import-overlay').classList.add('open');}
+async function readTicketImportFile(f){if(!f)return;if(f.size>1024*1024){document.getElementById('tki-preview').innerHTML='<p style="color:var(--red)">That file is larger than 1 MB.</p>';return;}previewTicketImport(await f.text(),f.name);}
+function previewTicketImport(text,name){
+  const parsed=parseTicketMarkdown(text);
+  const rows=parsed.items.map(it=>{const t=normalizeTicketInput(it,it.source||'markdown');rescoreTicket(t);const warn=[];if(it.project&&!t.projectId)warn.push(`No project named "${it.project}"; imported without a project.`);const dup=ticketDuplicate(t);if(dup)warn.push('Already in tickets; skipped.');return {t,warn,skip:!!dup,line:it._line};});
+  ticketImportPlan=rows;const ready=rows.filter(r=>!r.skip);
+  document.getElementById('tki-preview').innerHTML=`<p style="margin-bottom:10px"><strong>${ready.length}</strong> ticket(s) ready from ${safe(name)}${rows.length-ready.length?` · ${rows.length-ready.length} skipped`:''}</p>${parsed.warnings.length?`<p class="delivery-muted">${parsed.warnings.map(safe).join('<br>')}</p>`:''}<div style="overflow:auto;max-height:46vh"><table class="list-table"><thead><tr><th>Line</th><th>Title</th><th>Priority</th><th>Project / module</th><th>Score</th><th>Recommendation</th><th>Notes</th></tr></thead><tbody>${rows.map(r=>`<tr style="${r.skip?'opacity:.45':''}"><td>${r.line}</td><td>${safe(r.t.title)}</td><td>${safe(r.t.priority)}</td><td>${safe([projects.find(p=>p.id===r.t.projectId)?.name,r.t.module].filter(Boolean).join(' / ')||'—')}</td><td>${r.t.score.value}</td><td>${r.t.score.blocked.length?'Human (blocked)':ROUTE_LABEL[r.t.score.recommendation]}</td><td style="color:var(--yellow)">${r.warn.map(safe).join(' ')}</td></tr>`).join('')||'<tr><td colspan="7">No tickets found. Start each one with "# Ticket: Title".</td></tr>'}</tbody></table></div>`;
+  const go=document.getElementById('tki-go');go.disabled=!ready.length;go.textContent=ready.length?`Import ${ready.length} ticket${ready.length>1?'s':''}`:'Import';
+}
+function runTicketImport(){if(!ticketImportPlan)return;const ready=ticketImportPlan.filter(r=>!r.skip);for(const r of ready)saveTicket(r.t);document.getElementById('ticket-import-overlay').classList.remove('open');ticketImportPlan=null;ticketFilter='open';switchTab('tickets');}
+async function copyTicketTemplate(){const ta=document.getElementById('tki-template');try{await navigator.clipboard.writeText(ta.value);document.getElementById('tki-copied').textContent='Copied.';}catch{ta.select();}}
+/* Scoring settings */
+function openTicketSettings(){
+  const s=ticketSettings;
+  document.getElementById('tks-body').innerHTML=`<div class="form-row"><div class="form-group"><label for="tks-threshold">Agent threshold (0–100)</label><input id="tks-threshold" type="number" min="0" max="100" value="${safe(s.threshold)}"></div><div class="form-group"><label for="tks-base">Starting score</label><input id="tks-base" type="number" min="0" max="100" value="${safe(s.base)}"></div></div>
+  <h4>Signals</h4><p class="delivery-muted">Positive points make a ticket more suitable for the Dev Agent; negative points less. Keyword lists are comma separated.</p>
+  ${s.rules.map((r,i)=>`<div class="tks-rule"><label class="delivery-check"><input type="checkbox" id="tks-on-${i}"${r.on===false?'':' checked'}>${safe(r.label)}</label><input type="number" id="tks-pts-${i}" value="${safe(r.points)}" aria-label="Points for ${safe(r.label)}">${r.keywords?`<input type="text" id="tks-kw-${i}" value="${safe(r.keywords.join(', '))}" aria-label="Keywords for ${safe(r.label)}">`:''}</div>`).join('')}
+  <h4>Always a Human Developer</h4><p class="delivery-muted">A ticket that mentions any of these can never be assigned to the Dev Agent.</p>
+  ${s.blockers.map((b,i)=>`<div class="tks-rule"><label class="delivery-check"><input type="checkbox" id="tks-bon-${i}"${b.on===false?'':' checked'}>${safe(b.label)}</label><input type="text" id="tks-bkw-${i}" value="${safe(b.keywords.join(', '))}" aria-label="Keywords for ${safe(b.label)}"></div>`).join('')}
+  <p class="ticket-msg" id="tks-error" role="alert"></p>`;
+  document.getElementById('ticket-settings-overlay').classList.add('open');
+}
+function readTicketSettingsForm(){
+  const num=id=>Number(document.getElementById(id).value),kw=id=>document.getElementById(id).value.split(',').map(x=>x.trim()).filter(Boolean);
+  const s=JSON.parse(JSON.stringify(ticketSettings));
+  s.threshold=num('tks-threshold');s.base=num('tks-base');
+  if(!Number.isFinite(s.threshold)||s.threshold<0||s.threshold>100||!Number.isFinite(s.base)||s.base<0||s.base>100)return 'Threshold and starting score must be between 0 and 100.';
+  s.rules.forEach((r,i)=>{r.on=document.getElementById('tks-on-'+i).checked;const p=num('tks-pts-'+i);r.points=Number.isFinite(p)?Math.max(-100,Math.min(100,Math.round(p))):r.points;if(r.keywords)r.keywords=kw('tks-kw-'+i);});
+  s.blockers.forEach((b,i)=>{b.on=document.getElementById('tks-bon-'+i).checked;b.keywords=kw('tks-bkw-'+i);});
+  return s;
+}
+function saveTicketSettingsForm(){const s=readTicketSettingsForm();if(typeof s==='string'){const e=document.getElementById('tks-error');e.textContent=s;e.style.display='block';return;}saveTicketSettings(s);const n=scorePendingTickets();document.getElementById('ticket-settings-overlay').classList.remove('open');renderAll();if(n)deliveryNotice(`Rescored ${n} open ticket(s) with the new settings.`);}
+function resetTicketSettings(){ticketSettings=defaultTicketSettings();openTicketSettings();}
+function installTicketsUI(){
+  const css=document.createElement('style');
+  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
+  document.head.appendChild(css);
+  const tab=document.createElement('div');tab.className='tab';tab.innerHTML='Support Tickets <span id="ticket-count"></span>';tab.onclick=()=>switchTab('tickets');document.querySelector('.tabs').appendChild(tab);
+  const view=document.createElement('div');view.id='tickets-view';view.className='delivery-view';document.getElementById('reviews-view').after(view);
+  const modal=(id,title,body,footer,width=720)=>{const m=document.createElement('div');m.id=id;m.className='overlay';m.onclick=closeOnOverlay;m.innerHTML=`<div class="modal" style="width:${width}px;max-width:96vw"><div class="modal-header"><div class="modal-title">${title}</div><button class="modal-close" aria-label="Close" onclick="document.getElementById('${id}').classList.remove('open')">✕</button></div><div class="modal-body">${body}</div><div class="modal-footer">${footer}</div></div>`;document.body.appendChild(m);};
+  const f=(label,id,kind='text',extra='')=>`<div class="form-group"><label for="${id}">${label}</label>${kind==='textarea'?`<textarea id="${id}" oninput="ticketLivePreview()" ${extra}></textarea>`:`<input id="${id}" type="${kind}" oninput="ticketLivePreview()" ${extra}>`}</div>`;
+  modal('ticket-overlay','<span id="tk-modal-title">New ticket</span>',`<div id="tk-live"></div>${f('Title *','tk-title')}${f('Description','tk-desc','textarea')}${f('Steps to reproduce','tk-steps','textarea','placeholder="1. ...&#10;2. ..."')}<div class="form-row">${f('Expected','tk-expected','textarea')}${f('Actual','tk-actual','textarea')}</div>${f('Acceptance criteria','tk-criteria','textarea','placeholder="One per line"')}
+    <div class="form-row"><div class="form-group"><label for="tk-priority">Priority</label><select id="tk-priority" onchange="ticketLivePreview()"></select></div><div class="form-group"><label for="tk-project">Project</label><select id="tk-project" onchange="ticketModuleSelect();ticketLivePreview()"></select></div><div class="form-group"><label for="tk-module">Module</label><select id="tk-module" onchange="ticketLivePreview()"></select></div></div>
+    <div class="form-row">${f('Files or screens involved','tk-files')}${f('GitHub repository URL','tk-repo','url')}</div>
+    <div class="form-row">${f('Reporter name','tk-rname')}${f('Reporter email','tk-remail','email')}</div>
+    <details class="delivery-details"><summary>Source system</summary><div class="form-row">${f('Source','tk-source','text','placeholder="manual, email, zendesk..."')}${f('Source ticket ID','tk-extid')}</div>${f('Link to the original ticket','tk-surl','url')}</details>
+    <p class="ticket-msg" id="tk-error" role="alert"></p>`,`<button class="btn btn-secondary" onclick="closeTicketEditor()">Cancel</button><button class="btn btn-primary" onclick="saveTicketEditor()">Save ticket</button>`);
+  modal('ticket-email-overlay','New ticket from email',`<p class="delivery-muted" style="margin-bottom:10px">Paste the email, ideally including its From, Subject and Date lines, or choose a saved .eml file (in Outlook: drag the email to your desktop, or File > Save As). You can review everything before saving.</p><div class="form-group"><label for="tke-file">Email file (.eml)</label><input id="tke-file" type="file" accept=".eml,.txt,message/rfc822,text/plain" onchange="readTicketEmailFile(this.files[0])"></div><div class="form-group"><label for="tke-raw">Email text</label><textarea id="tke-raw" rows="12" placeholder="From: Jane Doe &lt;jane@clinic.com&gt;&#10;Subject: Booking page shows wrong time&#10;&#10;Hi team, ..."></textarea></div><p class="ticket-msg" id="tke-error" role="alert"></p>`,`<button class="btn btn-secondary" onclick="document.getElementById('ticket-email-overlay').classList.remove('open')">Cancel</button><button class="btn btn-primary" onclick="useTicketEmail()">Read email</button>`);
+  modal('ticket-import-overlay','Import tickets from Markdown',`<div class="form-group"><label for="tki-file">Markdown file (.md)</label><input type="file" id="tki-file" accept=".md,.markdown,.txt,text/markdown,text/plain" onchange="readTicketImportFile(this.files[0])"></div><details class="delivery-details"><summary>Or paste Markdown</summary><textarea id="tki-paste" rows="8"></textarea><button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="previewTicketImport(document.getElementById('tki-paste').value,'pasted text')">Preview pasted text</button></details><details class="delivery-details"><summary>Format and template</summary><p class="delivery-muted">Start each ticket with "# Ticket: Title", add "- Key: value" lines (Reporter, Priority, Project, Module, Source, Source ID, Link, Repo, Files), free text for the description, and optional "## Steps to reproduce", "## Expected", "## Actual", "## Acceptance criteria" sections.</p><textarea id="tki-template" rows="10" readonly>${safe(TICKET_MD_TEMPLATE)}</textarea><button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="copyTicketTemplate()">Copy template</button> <span id="tki-copied" class="delivery-muted"></span></details><div id="tki-preview"></div>`,`<button class="btn btn-secondary" onclick="document.getElementById('ticket-import-overlay').classList.remove('open')">Close</button><button class="btn btn-primary" id="tki-go" disabled onclick="runTicketImport()">Import</button>`,860);
+  modal('ticket-settings-overlay','Ticket scoring',`<div id="tks-body"></div>`,`<button class="btn btn-secondary" onclick="resetTicketSettings()">Reset to defaults</button><button class="btn btn-secondary" onclick="document.getElementById('ticket-settings-overlay').classList.remove('open')">Cancel</button><button class="btn btn-primary" onclick="saveTicketSettingsForm()">Save and rescore</button>`);
+}
+/* Agent execution: starts Claude Code in GitHub Actions through the Vercel /api endpoints,
+   then polls the run and feeds the draft PR, summary and run log into evidence and the review inbox. */
+const AGENT_PASS_KEY='emr-agent-pass';
+const AGENT_POLL_MS=20000;
+const AGENT_START_TIMEOUT_MS=15*60*1000;
+const AGENT_TERMINAL=['completed','failed','needs_human'];
+const AGENT_STATUS_LABEL={queued:'Queued',running:'Running',completed:'PR ready',failed:'Failed',needs_human:'Needs human',not_requested:'Not requested'};
+let agentPollBusy=false;
+function githubRepo(url){const m=String(url||'').trim().match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:[\/?#].*)?$/);return m&&m[2]!=='.'&&m[2]!=='..'?m[1]+'/'+m[2]:'';}
+function agentRunActive(r){return !!r&&!AGENT_TERMINAL.includes(r.status);}
+function agentRunLinks(r){
+  const links=[['Run log',r.runUrl],['Pull request',r.prUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
+  return `${r.mode==='dry_run'?'Dry run':'Agent run'}: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${r.error?' | '+safe(r.error):''}`;
+}
+function renderAgentRunPanel(task){
+  const el=document.getElementById('d-agent-run'),btn=document.getElementById('d-run-agent');if(!el||!btn)return;
+  const r=task?.delivery?.agentRun,active=agentRunActive(r);
+  btn.textContent=active?'Agent Running...':r?'Run Agent Again':'Run Agent on GitHub';
+  btn.disabled=active;
+  el.innerHTML=r?`${agentRunLinks(r)}<br>Started by ${safe(r.startedBy||'Unknown')}, ${safe(new Date(r.startedAt).toLocaleString())}${r.checkedAt?' | Last checked '+safe(new Date(r.checkedAt).toLocaleTimeString()):''}${active?' <button type="button" class="btn btn-secondary btn-sm" onclick="pollAgentRuns(true)">Check Now</button>':''}`
+    :'Runs Claude Code in GitHub Actions on the repository below. It opens a draft pull request and sends the result to the human reviewer.';
+}
+function agentMsg(text,kind=''){const el=document.getElementById('d-agent-msg');if(!el)return;el.textContent=text||'';el.style.color=kind==='error'?'var(--red)':kind==='ok'?'var(--green)':'';el.style.display=text?'block':'none';}
+function agentApiAvailable(){return typeof fetch==='function'&&typeof location!=='undefined'&&/^https?:$/.test(location.protocol);}
+function hideAgentConfirm(){const el=document.getElementById('d-agent-confirm');if(el){el.style.display='none';el.innerHTML='';}}
+function forgetAgentPassphrase(){localStorage.removeItem(AGENT_PASS_KEY);startAgentRun();}
+// Step 1: validate the form and show an in-page confirmation (no browser pop-ups).
+function startAgentRun(){
+  agentMsg('');
+  const before=tasks.find(t=>t.id===editId);
+  if(agentRunActive(before?.delivery?.agentRun))return agentMsg('An agent run is already in progress for this item.','error');
+  const repo=githubRepo(document.getElementById('d-repo').value);
+  if(!repo)return agentMsg('Add the GitHub repository URL (in "GitHub and completion evidence") first.','error');
+  if(!document.getElementById('d-reviewer').value)return agentMsg('Choose a human reviewer so the agent result can be reviewed.','error');
+  if(!document.getElementById('d-criteria').value.trim())return agentMsg('Add acceptance criteria so the agent knows when the work is done.','error');
+  if(!agentApiAvailable())return agentMsg('Agent runs need the hosted board on Vercel. They are not available when the file is opened directly.','error');
+  const hasPass=!!localStorage.getItem(AGENT_PASS_KEY);
+  const el=document.getElementById('d-agent-confirm');
+  el.innerHTML=`<p style="margin-bottom:10px"><strong>Start an agent run on ${safe(repo)}?</strong><br><span class="delivery-muted">It will push a branch and open a draft pull request for review.</span></p>`
+    +`<fieldset style="border:none;padding:0;margin:0 0 10px"><legend class="delivery-muted" style="margin-bottom:4px">Run type</legend><label class="delivery-check"><input type="radio" name="d-agent-mode" value="claude" checked>Real run: Claude Code makes the changes</label><label class="delivery-check"><input type="radio" name="d-agent-mode" value="dry_run">Dry run: free pipeline test, no AI (adds one line to HFH_AGENT_DRY_RUN.md)</label></fieldset>`
+    +(hasPass?`<p class="delivery-muted" style="margin-bottom:10px">Using the saved passphrase. <a href="#" onclick="event.preventDefault();forgetAgentPassphrase()">Use a different one</a></p>`
+      :`<div class="form-group" style="margin-bottom:10px"><label for="d-agent-pass">Agent run passphrase</label><input id="d-agent-pass" type="password" autocomplete="off" placeholder="Ask the board owner" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmAgentRun();}"></div>`)
+    +`<div class="delivery-actions"><button type="button" class="btn btn-primary" id="d-agent-go" onclick="confirmAgentRun()">Start Run</button><button type="button" class="btn btn-secondary" onclick="hideAgentConfirm()">Cancel</button></div>`;
+  el.style.display='block';
+  (document.getElementById('d-agent-pass')||document.getElementById('d-agent-go')).focus();
+}
+// Step 2: save the item, call the API, and keep the modal open to show the result.
+async function confirmAgentRun(){
+  const input=document.getElementById('d-agent-pass');
+  const pass=input?input.value.trim():(localStorage.getItem(AGENT_PASS_KEY)||'');
+  const mode=[...document.querySelectorAll('input[name="d-agent-mode"]')].find(r=>r.checked)?.value||'claude';
+  if(!pass){agentMsg('Enter the agent run passphrase.','error');input?.focus();return;}
+  const saved=saveTask();if(!saved)return;
+  openModal(saved.id);
+  document.getElementById('d-run-agent').closest('details').open=true;
+  const t=tasks.find(x=>x.id===saved.id);
+  agentMsg(mode==='dry_run'?'Starting a dry run on GitHub...':'Starting the agent run on GitHub...');document.getElementById('d-run-agent').disabled=true;
+  let res,data;
+  try{
+    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo:githubRepo(t.delivery.repoUrl),baseBranch:t.delivery.baseBranch,taskId:t.id,title:t.title,brief:buildAgentBrief(t),mode})});
+    data=await res.json().catch(()=>({}));
+  }catch(e){renderAgentRunPanel(t);agentMsg('Could not reach the agent service: '+e.message,'error');return;}
+  if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);renderAgentRunPanel(t);agentMsg('That passphrase was not accepted. Click Run Agent on GitHub to try again.','error');return;}
+  if(!res.ok){renderAgentRunPanel(t);agentMsg('Agent run not started: '+(data.error||('HTTP '+res.status)),'error');return;}
+  localStorage.setItem(AGENT_PASS_KEY,pass);
+  const prev=clone(t),d=t.delivery;
+  d.agentRun={key:data.runKey,mode:data.mode||mode,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
+  d.agentStatus='queued';if(mode!=='dry_run')d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
+  // A new run replaces whatever was reviewed before.
+  if(d.approval||d.reviewStatus!=='draft'){d.approval=null;d.reviewStatus='draft';d.submittedAt=null;d.reviewNotes='';}
+  if(d.agentQuestion){d.reviewQuestion='';d.reviewKind='implementation';d.agentQuestion=false;}
+  if(['backlog','feature','ready'].includes(t.status))t.status='inprogress';
+  const log=recordAgentRun(t,'claude_code',`Claude Code run ${data.runKey} on ${data.repo}`);log.externalKey=data.runKey;log.status='queued';saveAgentRuns();
+  recordEvent('task',t.id,'agent_run_started',prev,t,{runKey:data.runKey,repo:data.repo});
+  markDeliveryPending(t);save();renderAll();refreshOpenAgentForm(t);
+  agentMsg((mode==='dry_run'?'Dry run started.':'Agent run started.')+' This card updates automatically as GitHub reports progress.','ok');
+  if(typeof setTimeout==='function')setTimeout(()=>pollAgentRuns(true),5000);
+}
+// Applies one /api/agent-status response to a task. Idempotent: evidence ids are keyed by run.
+// Returns true only when something other than the last-checked time changed.
+function applyAgentStatus(t,s,now=Date.now()){
+  const r=t.delivery?.agentRun;if(!r||!agentRunActive(r))return false;
+  const sig=()=>{const c=r.checkedAt;r.checkedAt=null;const out=JSON.stringify([t.status,t.delivery]);r.checkedAt=c;return out;};
+  const before=sig();updateAgentRun(t,s,now);return sig()!==before;
+}
+function updateAgentRun(t,s,now){
+  const d=t.delivery,r=d.agentRun;
+  if(/^The agent (run failed|finished without changing any files)/.test(d.reviewQuestion||''))d.agentQuestion=true;
+  let status=s.boardStatus||'queued';
+  if(!s.found&&now-Date.parse(r.startedAt)>AGENT_START_TIMEOUT_MS){status='failed';r.error='GitHub did not start the workflow. Check the repository Actions tab and workflow setup.';}
+  r.status=status;r.conclusion=s.conclusion||null;r.runUrl=s.runUrl||r.runUrl;r.checkedAt=new Date(now).toISOString();
+  d.agentStatus=status;
+  const note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:r.checkedAt,author:'Claude Code agent'});};
+  if(s.pr){
+    r.prUrl=s.pr.url;d.prUrl=s.pr.url;d.branch=s.pr.branch||r.branch;if(s.pr.sha)d.commit=s.pr.sha;
+    note('agent-pr-'+r.key,'pr',`Draft PR #${s.pr.number} opened by ${r.mode==='dry_run'?'a dry run (no AI)':'Claude Code'}`,s.pr.url);
+    if(s.pr.summary)note('agent-summary-'+r.key,'note','Agent summary:\n'+String(s.pr.summary).slice(0,4000));
+  }
+  if(!AGENT_TERMINAL.includes(status))return true;
+  r.finishedAt=r.checkedAt;
+  if(r.runUrl)note('agent-log-'+r.key,'note',`${r.mode==='dry_run'?'Dry run':'Agent run'} ${r.key.slice(0,8)} finished: ${s.conclusion||status}`,r.runUrl);
+  if(d.reviewer){
+    d.approval=null;d.reviewNotes='';d.submittedAt=r.finishedAt;d.reviewStatus='pending';
+    if(status==='completed'){d.reviewKind='implementation';if(d.agentQuestion){d.reviewQuestion='';d.agentQuestion=false;}if(t.status!=='done')t.status='testing';}
+    else{
+      d.reviewKind='question';d.agentQuestion=true;
+      d.reviewQuestion=status==='failed'
+        ?`The agent run failed${s.pr?' after opening a partial pull request':''}. Check the run log, then retry, adjust the brief, or take over manually.`
+        :'The agent finished without changing any files. Its explanation is in the run log summary. Clarify the brief or take over manually.';
+    }
+  }
+  return true;
+}
+function refreshOpenAgentForm(t){
+  if(editId!==t.id||!document.getElementById('task-overlay').classList.contains('open'))return;
+  const d=t.delivery;
+  for(const [id,key] of [['d-branch','branch'],['d-commit','commit'],['d-pr','prUrl'],['d-agent-status','agentStatus'],['d-review-kind','reviewKind'],['d-question','reviewQuestion']])document.getElementById(id).value=d[key]||'';
+  document.getElementById('f-status').value=t.status;
+  for(const e of d.evidence)if(!evidenceBuffer.some(x=>x.id===e.id))evidenceBuffer.push(clone(e));
+  renderEvidence();renderAgentRunPanel(t);
+}
+async function pollAgentRuns(force=false){
+  if(agentPollBusy||!agentApiAvailable())return;
+  if(!force&&typeof document.hidden==='boolean'&&document.hidden)return;
+  const active=tasks.filter(t=>agentRunActive(t.delivery?.agentRun));if(!active.length)return;
+  const pass=localStorage.getItem(AGENT_PASS_KEY);if(!pass)return;
+  agentPollBusy=true;let changed=false;
+  try{
+    for(const t of active){
+      const r=t.delivery.agentRun;
+      try{
+        const res=await fetch(`/api/agent-status?repo=${encodeURIComponent(r.repo)}&key=${encodeURIComponent(r.key)}`,{headers:{'x-agent-passphrase':pass},cache:'no-store'});
+        const data=await res.json().catch(()=>({}));
+        if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);break;}
+        if(!res.ok){r.error=data.error||('Status check failed (HTTP '+res.status+')');continue;}
+        r.error='';
+        const prev=clone(t),prevStatus=r.status;
+        if(applyAgentStatus(t,data)){
+          const log=agentRuns.find(x=>x.externalKey===r.key);
+          if(log){Object.assign(log,{status:r.status,runUrl:r.runUrl,prUrl:r.prUrl,finishedAt:r.finishedAt});saveAgentRuns();}
+          if(prevStatus!==r.status)recordEvent('task',t.id,'agent_run_'+r.status,prev,t,{runKey:r.key});
+          markDeliveryPending(t);changed=true;refreshOpenAgentForm(t);
+        }else if(editId===t.id)renderAgentRunPanel(t);
+      }catch(e){r.error='Could not reach the agent service.';}
+    }
+    if(changed)save();
+    renderAll();
+  }finally{agentPollBusy=false;}
+}
 installDeliveryUI();
+installImportUI();
+installTicketsUI();
+loadTicketsLocal();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
   loadData();
 } else {
   loadLocal();
   setDbStatus('local','Local');
+  scorePendingTickets();
   renderAll();
 }
+if(typeof setInterval==='function'){setInterval(pollAgentRuns,AGENT_POLL_MS);setTimeout(()=>pollAgentRuns(true),4000);}
 </script>
 
 </body>

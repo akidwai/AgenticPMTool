@@ -145,3 +145,77 @@ Cleaned up the shared browser experience after publishing the project board so t
 
 **Reason for update:**
 The repo had been published for team sharing, but the visible UI still carried local/dev-oriented language and a partially merged startup path. This pass makes the shared experience clearer and more stable for non-developer teammates.
+
+---
+
+## 2026-11-26 - Agent execution via Claude Code in GitHub Actions
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+Work items can now launch a real agent run instead of only copying a brief.
+
+**Files added:** `api/_lib.js`, `api/agent-run.js`, `api/agent-status.js`, `agent-workflow/hfh-agent.yml`, `agent-workflow/README.md`, `tests/agent-api.cjs`, `tests/agent-dom.cjs`
+**Files changed:** `healthforcehub-pm.html`, `.vercelignore` (ships `api/`), `.env.example`, `AGENTS.md`, `.brain/ARCHITECTURE.md`
+
+**What changed:**
+- "Run Agent on GitHub" button + base-branch field in the Agent brief section; run status panel with run log / PR links and Check Now
+- `delivery.agentRun` state; board polls active runs and updates agent status, branch, commit, PR URL
+- Draft PR, agent summary and run log recorded as completion evidence; outcome routed to the human review inbox
+- Kanban cards show `Agent: <status>`; review inbox cards show run links
+- Vercel functions gated by shared passphrase + repo allowlist; zero npm dependencies
+
+**Verification:** all four test suites pass; UI checked in Chromium with no page errors. Not yet exercised against live GitHub/Vercel (needs env vars and the workflow in a target repo).
+
+---
+
+## 2026-11-27 - Per-project modules, Markdown task import, in-page agent confirmation
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+**Files added:** `project_modules.sql`, `tests/modules-import-dom.cjs`
+**Files changed:** `healthforcehub-pm.html`, `tests/agent-dom.cjs`, `AGENTS.md`, `.brain/ARCHITECTURE.md`
+
+**What changed:**
+- Project cards list their modules with task counts and an "Edit modules" link; the project modal has a module editor (add, rename, remove, with task updates)
+- Task form module list, module filter and analytics follow the selected or active project; module names are escaped in the list view
+- "Import .md" header button: file or pasted Markdown, preview table with warnings, default project, duplicate skipping, template download
+- Run Agent uses an in-page confirmation and passphrase field instead of confirm()/prompt()
+
+**Verification:** five test suites pass; UI checked in Chromium (project cards, module editor, import preview, agent confirmation) with no page errors or native dialogs. `project_modules.sql` still needs to be applied to the live Supabase project.
+
+---
+
+## 2026-11-27 - Free dry runs and Claude plan token for agent runs
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+The first live runs on the preview reached Claude Code but failed with "Credit balance is too low" on the Anthropic API key. Asif wants to stay on free tiers until production.
+
+**What changed:**
+- Workflow accepts `CLAUDE_CODE_OAUTH_TOKEN` (Claude plan) and prefers it over `ANTHROPIC_API_KEY`
+- New `mode` input: `dry_run` skips Claude, appends a line to `HFH_AGENT_DRY_RUN.md` and opens a `[HFH agent dry run]` draft PR
+- `/api/agent-run` accepts `mode`; it only sends the input for dry runs so older workflow files still work for real runs, and explains a 422 from an older file
+- Board confirmation offers Real run / Dry run; cards, run panel and PR evidence say "Dry run"
+
+**Verification:** five suites pass (dry-run cases added to agent-api and agent-dom); dry-run shell step run locally with quoting edge cases; confirmation UI checked in Chromium.
+
+---
+
+## 2026-11-28 - First successful end-to-end dry run; stale failure note fix
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+Dry run on preview agentic-pm-tool-j7acv0nhs opened draft PR #1 in akidwai/agent-sandbox; the board moved the task to Testing and the Review Inbox. Bug found: the failure question written by earlier failed runs stayed on the task. Agent-written questions are now flagged (`delivery.agentQuestion`) and cleared by a successful run or a new run; user-written questions are kept. Run log evidence notes now name the run type and short key.
+
+---
+
+## 2026-11-28 - Support tickets: intake, scoring, human-confirmed routing
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+Asif wants support tickets scored and routed to a Dev Agent or a Human Developer. Tickets come by Markdown and email for now. Later they will come from a separate Intelligent Ticketing System and tools like Zendesk, Freshdesk, Jira, HubSpot and GoHighLevel through an API. Choices: email by paste or .eml, a rule-based scorecard, and suggest-then-confirm routing.
+
+**Files added:** `support_tickets.sql`, `api/tickets.js`, `api/_tickets.js`, `tickets/README.md`, `tests/tickets-api.cjs`, `tests/tickets-dom.cjs`
+**Files changed:** `healthforcehub-pm.html` (Support Tickets tab, scoring, email and Markdown intake, routing, settings, Kanban chips, realtime), `AGENTS.md`, `.brain/ARCHITECTURE.md`
+
+**Verification:** seven suites pass (tickets: about 70 checks covering scoring and blockers, email and Markdown parsing, routing rules, import duplicates, settings rescoring, escaping, API auth, idempotency and read-back). UI checked in Chromium with no errors.

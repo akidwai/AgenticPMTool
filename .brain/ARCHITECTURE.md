@@ -1,5 +1,32 @@
 # ARCHITECTURE - HealthForceHub PM
 
+## Support Tickets and Routing (2026-11-28)
+Goal: support tickets from any system are scored for how safely a Dev Agent could fix them, then a person routes each one to the Dev Agent or a Human Developer.
+
+Intake is source-agnostic. Every source produces the same normalized ticket: title, description, steps, expected, actual, criteria, priority, project, module, files, repoUrl, reporter, source, externalId, sourceUrl. Today the sources are Markdown import, pasted email or .eml (parsed in the browser: headers, multipart, quoted-printable, quoted replies), and `POST /api/tickets`. The API is for future adapters: the Intelligent Ticketing System, Zendesk, Freshdesk, Jira, HubSpot, GoHighLevel. The API only validates, de-duplicates and stores: id = hash(source + externalId), and a re-send updates content but never undoes a routing decision. `GET /api/tickets` returns score, routing and the linked work item's status so the source system can sync back. The API authenticates callers with `TICKET_INTAKE_KEY` and writes with the public anon key, the same access level the board has.
+
+Scoring runs in the browser (`scoreTicket`, a pure function) so there is one implementation. New tickets, from any board or the API, are scored on load or realtime refresh. Open tickets are rescored when the settings change; routed tickets keep the score they were decided on. Rules are weighted signals starting from a base (default 40, agent at 70 or above). Blockers (patient data, security/login/permissions, outage/data loss) force a human and disable the agent button. Keywords match at word starts, and short ones (phi, dob) must also end at a word end. Settings are stored in `pm_settings` (id `ticket_scoring`).
+
+Routing is human-confirmed. Overriding a recommendation or dismissing a ticket needs a note. Accepting creates a Ready for Dev work item linked both ways (`delivery.ticketId` and `ticket.routing.taskId`). An agent route needs a reviewer and sets the agent owner, but a person still clicks Run Agent. Kanban shows Ticket and Agent queue chips.
+
+## Project Modules and Markdown Import (2026-11-27)
+Modules moved from one hard-coded EMR list to a per-project list (`project.modules`, ordered strings). Until a list is set explicitly (project editor, cloud, or import), `projectModules()` derives it live from the modules the project's tasks use, so older data needs no backfill. Renaming a module rewrites the module on that project's tasks; removing one clears it (shown in the editor before saving). Storage: `projects.modules` jsonb via `project_modules.sql`. The app probes the column and, if missing, keeps lists in `emr-project-modules` on the device and shows a notice. The task form, module filter and analytics bars all read the active project's list.
+
+Markdown import is three pure steps: `parseTaskMarkdown` (text → items), `planTaskImport` (resolve projects, modules, members, statuses, duplicates, warnings) and `applyTaskImport` (create projects/modules/tasks, validated by `validateWorkItem`). The modal always shows a preview first. Format: `# Project: X`, `## Module: Y` (or `## Y`), quick bullets `- [ ] Title !High @First_Last 3pts due:YYYY-MM-DD`, or `### Title` blocks with `- Key: value` fields (Priority, Status, Assignee, Points, Due, Type, Module, Description, Objective, Files, Notes, Acceptance with nested bullets). Done imports as Testing because Done needs reviewer sign-off. Unknown people are left unassigned. Same-title tasks in the same project are skipped by default.
+
+Agent runs no longer use confirm()/prompt(): the task modal shows an in-page confirmation with a passphrase field. The Claude desktop browser blocks native dialogs, so the previous flow silently cancelled there.
+
+## Agent Execution (2026-11-26)
+Decision: the board runs agents as Claude Code inside GitHub Actions on the work item's repository, started through Vercel functions. It does not call the model from the browser.
+
+Flow: `startAgentRun()` saves the item and POSTs the generated brief to `/api/agent-run`. The function checks a shared passphrase (`AGENT_RUN_PASSPHRASE`) and a repo allowlist (`AGENT_ALLOWED_REPOS`), then calls `workflow_dispatch` on `.github/workflows/hfh-agent.yml` with a random run key. The workflow's `run-name` and branch (`hfh-agent/<key>`) embed the key, so `/api/agent-status` finds the run and its PR without storing anything server-side. Claude only edits the working tree; the final workflow step commits, pushes and opens a draft PR with Claude's summary as the body.
+
+State lives in `tasks.delivery.agentRun` (key, repo, branch, status, runUrl, prUrl, startedBy, timestamps), so it syncs through the existing delivery JSONB. Any open board holding the passphrase polls active runs every 20s. `applyAgentStatus()` is idempotent (evidence ids are keyed by run) and reports a change only when something besides the check time moved, so polling does not churn Supabase. Terminal outcomes route to the review inbox: completed → implementation review (item to Testing); needs_human/failed → question review.
+
+Why: real code changes need a repo checkout, tools and a runner. Actions provides that with an audit trail, and the PR keeps humans in control of merges. Secrets: the GitHub PAT is in Vercel env, and the Anthropic key is in each target repo's Actions secrets. Neither reaches the browser.
+
+Accepted trade-offs: the passphrase is shared, not per-user auth (consistent with the no-auth-gate preference). Status is polled, not webhooked. A run that never starts is marked failed after 15 minutes. Runs require the hosted board.
+
 ## Delivery Release (2026-11-09)
 The current app syncs core tasks, projects and members with the deployed text-ID compatibility schema. For this release, execution context is stored in `tasks.delivery` JSONB, rather than the earlier UUID `task_briefs` proposal. Stakeholders are independent profiles with multiple project IDs in `pm_stakeholders.profile`. This keeps the existing live data model intact.
 
