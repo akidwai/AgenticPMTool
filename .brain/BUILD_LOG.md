@@ -219,3 +219,9 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
 **Files changed:** `healthforcehub-pm.html` (Support Tickets tab, scoring, email and Markdown intake, routing, settings, Kanban chips, realtime), `AGENTS.md`, `.brain/ARCHITECTURE.md`
 
 **Verification:** seven suites pass (tickets: about 70 checks covering scoring and blockers, email and Markdown parsing, routing rules, import duplicates, settings rescoring, escaping, API auth, idempotency and read-back). UI checked in Chromium with no errors.
+
+## Agent polish (2026-11-29)
+- Workflow: new "Report Claude error" step shows Claude's own error (e.g. usage limit, bad token) as a run annotation.
+- Board: starting a new agent run clears the previous run's PR link and commit and sets the new branch, so cards never show a stale PR. Earlier evidence stays as history.
+- Evidence section copy now says agent runs fill links in automatically; manual entry is for work done outside the board.
+- Test: tests/agent-dom.cjs covers clearing stale links on a second run.

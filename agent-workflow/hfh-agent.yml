@@ -68,6 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Claude Code
+        id: claude
         if: inputs.mode != 'dry_run'
         uses: anthropics/claude-code-action@v1
         with:
@@ -94,6 +95,15 @@ jobs:
             --max-turns 60
             --allowedTools "Read,Edit,Write,MultiEdit,Glob,Grep,LS,Bash"
             --disallowedTools "Bash(git push:*),Bash(git commit:*),Bash(gh:*)"
+
+      # Show Claude's own error message (not the transcript) when a run fails, e.g. a usage limit.
+      - name: Report Claude error
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          msg=$(jq -r '[.[] | select(.type=="result")] | last | .result // empty' "$EXEC_FILE" 2>/dev/null | head -c 300 | tr '\n' ' ')
+          if [ -n "$msg" ]; then echo "::error title=Claude error::$msg"; fi
 
       - name: Dry run (no AI)
         if: inputs.mode == 'dry_run'
