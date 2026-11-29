@@ -819,7 +819,7 @@ function setupRealtime(){
   _channelActive=true;
   sb.channel('board').on('postgres_changes',{event:'*',schema:'public',table:'tasks'},()=>{
     sb.from('tasks').select('*').then(({data})=>{if(data){tasks=mergeCloudTasks(data);persistJSON(STORAGE_KEYS.tasks,tasks);renderAll();}});
-  }).subscribe();
+  }).on('postgres_changes',{event:'*',schema:'public',table:'pm_tickets'},()=>{refreshTicketsFromCloud();}).subscribe();
 }
 /* -- SAVE (optimistic: local + async cloud) -- */
 function save(){
@@ -888,6 +888,7 @@ async function loadData(){
     sb=supabase.createClient(SB_URL,SB_KEY);
     await loadDeliveryCloud();
     await probeProjectModules();
+    await loadTicketsCloud();
     const [tr,mr,pr]=await Promise.all([
       sb.from('tasks').select('*'),
       sb.from('members').select('*'),
@@ -900,11 +901,11 @@ async function loadData(){
     projects=(pr.data||[]).map(fromDbProject);
     if(!tasks.length&&!members.length){seedMembers();seedData();seedProjects();}
     tasks=tasks.map(normalizeTask);
-    sbMode='cloud';setDbStatus('cloud','Supabase');setupRealtime();
+    sbMode='cloud';setDbStatus('cloud','Supabase');setupRealtime();scorePendingTickets();
     if(Object.keys(deliveryPending).length)save();
   }catch(err){
     console.warn('Supabase unavailable, using local:',err);
-    loadLocal();setDbStatus('local','Local');
+    loadLocal();setDbStatus('local','Local');ticketsCloudReady=false;scorePendingTickets();
   }
   renderAll();
 }
@@ -948,7 +949,7 @@ function getFiltered(){
 let currentTab='projects';
 function switchTab(tab){
   currentTab=tab;
-  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews'];
+  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews','tickets'];
   document.querySelectorAll('.tab').forEach((el,i)=>el.classList.toggle('active',tabNames[i]===tab));
   tabNames.forEach(v=>{document.getElementById(v+'-view').style.display=v===tab?'block':'none';});
   const tb=document.getElementById('main-toolbar'), btn=document.getElementById('new-task-btn');
@@ -957,6 +958,7 @@ function switchTab(tab){
   else if(tab==='stakeholders'){tb.style.display='flex';btn.textContent='+ Stakeholder';btn.onclick=()=>openStakeholder();}
   else if(tab==='reviews'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
   else if(tab==='hierarchy'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
+  else if(tab==='tickets'){tb.style.display='none';btn.textContent='+ Ticket';btn.onclick=()=>openTicketEditor();}
   else{tb.style.display='flex';btn.textContent='+ New Task';btn.onclick=()=>openModal();}
   renderAll();
 }
@@ -970,6 +972,7 @@ function renderAll(){
   updateActiveProjectPill();
   renderProjects(); renderBoard(); renderList(); renderStats(); renderTeam();
   renderDeliveryViews();
+  renderTickets();
 }
 
 function populateProjectFilter(){
@@ -1245,6 +1248,8 @@ function cardHTML(t,sps){
       <div class="card-title">${safe(t.title)}</div>
       <div class="card-meta">
         ${t.delivery?.reviewStatus==='pending'?'<span class="delivery-chip">Needs review</span>':''}
+        ${t.delivery?.ticketId?`<span class="delivery-chip" title="Created from a support ticket">Ticket</span>`:''}
+        ${t.delivery?.route==='agent'&&!t.delivery?.agentRun?`<span class="delivery-chip" title="Routed to the Dev Agent; open it and click Run Agent">Agent queue</span>`:''}
         ${t.delivery?.agentRun?`<span class="delivery-chip" title="Claude Code agent run">${t.delivery.agentRun.mode==='dry_run'?'Dry run':'Agent'}: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
         <span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span>
         ${t.storyPoints?`<span class="sp-badge">${t.storyPoints}sp</span>`:''}
@@ -2274,6 +2279,325 @@ function runImport(){
 function downloadImportTemplate(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([TASK_MD_TEMPLATE],{type:'text/markdown'}));a.download='tasks-template.md';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},0);
 }
+/* Support tickets: intake (Markdown, email, intake API), rule-based scoring, and human-confirmed routing
+   to a Dev Agent or a Human Developer. Stored in pm_tickets once support_tickets.sql is applied. */
+const TICKETS_KEY='emr-tickets',TICKET_SETTINGS_KEY='emr-ticket-settings';
+let tickets=[],ticketsCloudReady=false,ticketFilter='open',ticketEditId=null,ticketDraftSource=null;
+const TICKET_PRIORITIES=['Low','Medium','High','Critical'];
+function defaultTicketSettings(){return {threshold:70,base:40,rules:[
+  {id:'steps',label:'Clear steps to reproduce',points:15},
+  {id:'expected',label:'Expected and actual behaviour described',points:10},
+  {id:'module',label:'Matches a known project module',points:10},
+  {id:'pinpoint',label:'Points to a specific screen, file or error',points:10},
+  {id:'criteria',label:'Has acceptance criteria',points:10},
+  {id:'repo',label:'Linked code repository',points:5},
+  {id:'small',label:'Small, contained change',points:15,keywords:['typo','spelling','wording','copy change','label','tooltip','placeholder','colour','color','css','styling','alignment','padding','margin','font','icon','broken link','validation message','error message text','button text','translation']},
+  {id:'vague',label:'Too vague to act on',points:-20},
+  {id:'large',label:'Large scope (new feature, redesign, migration)',points:-20,keywords:['new feature','feature request','redesign','migration','migrate','integration','integrate with','architecture','refactor','rewrite','overhaul','new module','performance']},
+  {id:'billing',label:'Touches billing or payments',points:-20,keywords:['billing','payment','refund','charge','invoice','stripe','subscription','pricing','payout']},
+  {id:'critical',label:'Critical priority',points:-10}],
+ blockers:[
+  {id:'phi',label:'Mentions patient data (PHI)',on:true,keywords:['patient record','phi','hipaa','date of birth','dob','ssn','social security','medical record','chart note','diagnosis','prescription history','lab result']},
+  {id:'security',label:'Security, login or permissions',on:true,keywords:['security','vulnerab','password','login','log in','sign in','permission','access control','authentication','token','breach','2fa','mfa']},
+  {id:'outage',label:'Outage or data loss',on:true,keywords:['outage','site down','system down','down for everyone','data loss','lost data','deleted all','not loading for anyone']}]};}
+let ticketSettings=defaultTicketSettings();
+function settingsVersion(s){let h=0;for(const c of JSON.stringify(s))h=(h*31+c.charCodeAt(0))|0;return (h>>>0).toString(36);}
+// Keyword starts at a word start; short keywords (like "phi", "dob") must also end at a word end.
+function kwRegex(list){const parts=(list||[]).map(k=>String(k).trim()).filter(Boolean).map(k=>k.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+(k.trim().length<=4?'(?![a-z0-9])':''));return parts.length?new RegExp('(^|[^a-z0-9])('+parts.join('|')+')','i'):null;}
+function ticketText(t){return [t.title,t.description,t.steps,t.expected,t.actual,t.criteria,t.files,(t.tags||[]).join(' ')].filter(Boolean).join('\n');}
+// Pure: no DOM or storage. ctx.modules = known module names for the ticket's project.
+function scoreTicket(t,settings=ticketSettings,ctx={}){
+  const text=ticketText(t),lower=text.toLowerCase(),reasons=[],blocked=[];
+  const has=v=>!!String(v||'').trim();
+  const numbered=(String(t.description||'').match(/^\s*\d+[.)]\s+\S/gm)||[]).length>=2;
+  const checks={
+    steps:has(t.steps)||numbered||/steps to reproduce/i.test(text),
+    expected:(has(t.expected)&&has(t.actual))||(/\bexpected\b/i.test(text)&&/\b(actual|instead|but it|currently)\b/i.test(text)),
+    module:has(t.module)&&(ctx.modules||[]).some(m=>m.toLowerCase()===String(t.module).trim().toLowerCase()),
+    pinpoint:has(t.files)||/(error|exception|stack trace|\.(js|ts|jsx|tsx|css|html|py)\b|line \d+|\b(on|in) the [\w\s]{1,30}(page|screen|form|modal|button|field)\b)/i.test(text),
+    criteria:has(t.criteria),
+    repo:/^https?:\/\/(www\.)?github\.com\/[\w-]+\/[\w.-]+/i.test(String(t.repoUrl||'')),
+    vague:false,
+    critical:t.priority==='Critical'};
+  // Vague = too short, or nothing concrete to act on (no steps, expected/actual, location, criteria or small-change signal).
+  const small=settings.rules.find(r=>r.id==='small');
+  checks.vague=text.replace(/\s+/g,' ').trim().length<40||!(checks.steps||checks.expected||checks.pinpoint||checks.criteria||(small&&kwRegex(small.keywords)?.test(lower)));
+  let value=Number(settings.base)||0;
+  for(const r of settings.rules){
+    if(r.on===false)continue;
+    const hit=r.keywords?!!kwRegex(r.keywords)?.test(lower):!!checks[r.id];
+    if(hit&&Number(r.points)){value+=Number(r.points);reasons.push({id:r.id,label:r.label,points:Number(r.points)});}
+  }
+  for(const b of settings.blockers){if(b.on!==false&&kwRegex(b.keywords)?.test(lower)){blocked.push(b.id);reasons.push({id:b.id,label:b.label,points:0,blocker:true});}}
+  value=Math.max(0,Math.min(100,Math.round(value)));
+  return {value,threshold:Number(settings.threshold),recommendation:!blocked.length&&value>=Number(settings.threshold)?'agent':'human',blocked,reasons,version:settingsVersion(settings),computedAt:new Date().toISOString()};
+}
+function ticketModules(t){const p=projects.find(p=>p.id===t.projectId);return p?projectModules(p):allModuleNames();}
+function rescoreTicket(t){t.score=scoreTicket(t,ticketSettings,{modules:ticketModules(t)});if(t.status==='new')t.status='scored';return t;}
+const ROUTE_LABEL={agent:'Dev Agent',human:'Human Developer'};
+/* Normalized ticket (same shape the /api/tickets intake accepts). */
+function normalizeTicketInput(x,source){
+  const s=v=>String(v??'').trim();
+  const pr=TICKET_PRIORITIES.find(p=>p.toLowerCase()===s(x.priority).toLowerCase())||'Medium';
+  const proj=x.projectId&&projects.find(p=>p.id===x.projectId)||(s(x.project)&&projects.find(p=>p.name.trim().toLowerCase()===s(x.project).toLowerCase()));
+  return {id:x.id||('t-'+uid()),externalId:s(x.externalId),source:s(x.source||source||'manual').toLowerCase().replace(/[^a-z0-9:_-]/g,'-')||'manual',sourceUrl:/^https?:\/\//i.test(s(x.sourceUrl))?s(x.sourceUrl):'',
+    title:s(x.title).slice(0,200),description:s(x.description),steps:s(x.steps),expected:s(x.expected),actual:s(x.actual),criteria:s(x.criteria),files:s(x.files),repoUrl:s(x.repoUrl),
+    priority:pr,projectId:proj?proj.id:'',projectName:proj?'':s(x.project),module:s(x.module),tags:Array.isArray(x.tags)?x.tags.map(s).filter(Boolean).slice(0,20):[],
+    reporter:{name:s(x.reporter?.name||x.reporterName),email:s(x.reporter?.email||x.reporterEmail)},customer:s(x.customer),
+    receivedAt:s(x.receivedAt)||new Date().toISOString(),status:'new',score:null,routing:null,notes:s(x.notes),updatedAt:new Date().toISOString()};
+}
+/* Email: raw text with optional headers, or a saved .eml file. */
+function decodeQP(s){return s.replace(/=\r?\n/g,'').replace(/=([0-9A-F]{2})/gi,(_,h)=>String.fromCharCode(parseInt(h,16)));}
+function parseEmailToTicket(raw){
+  const text=String(raw||'').replace(/\r\n?/g,'\n');
+  const split=text.match(/^([\s\S]*?)\n\n([\s\S]*)$/);
+  const head=split&&/^[A-Za-z-]+:\s/m.test(split[1])&&/^(from|subject|date|to):/im.test(split[1])?split[1]:'';
+  let body=head?split[2]:text;
+  const headers={};head.replace(/\n[ \t]+/g,' ').split('\n').forEach(l=>{const m=l.match(/^([A-Za-z-]+):\s*(.*)$/);if(m)headers[m[1].toLowerCase()]=m[2].trim();});
+  const boundary=(headers['content-type']||'').match(/boundary="?([^";]+)"?/i)?.[1];
+  if(boundary){const parts=body.split('--'+boundary);const plain=parts.find(p=>/content-type:\s*text\/plain/i.test(p))||parts.find(p=>/content-type:\s*text\/html/i.test(p))||'';const pm=plain.replace(/^\n+/,'').match(/^([\s\S]*?)\n\n([\s\S]*)$/);if(pm){body=/quoted-printable/i.test(pm[1])?decodeQP(pm[2]):pm[2];if(/text\/html/i.test(pm[1]))body=body.replace(/<br\s*\/?>/gi,'\n').replace(/<\/p>/gi,'\n\n').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');}}
+  else if(/quoted-printable/i.test(headers['content-transfer-encoding']||''))body=decodeQP(body);
+  // Drop quoted replies and signatures.
+  const lines=body.split('\n');const cut=lines.findIndex(l=>/^(>|On .+wrote:$|-----Original Message-----|From: .+@|-- ?$)/.test(l.trim()));
+  body=(cut>0?lines.slice(0,cut):lines).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+  const from=headers.from||'';const fm=from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/)||[null,'',from.match(/[\w.+-]+@[\w.-]+/)?.[0]||''];
+  const subject=(headers.subject||'').replace(/^((re|fw|fwd):\s*)+/i,'').trim();
+  const date=headers.date&&!isNaN(Date.parse(headers.date))?new Date(headers.date).toISOString():'';
+  const firstLine=body.split('\n').find(l=>l.trim())||'';
+  return {title:(subject||firstLine).slice(0,200),description:body,reporter:{name:(fm[1]||'').trim(),email:(fm[2]||'').trim()},receivedAt:date,externalId:(headers['message-id']||'').replace(/[<>]/g,'').slice(0,120),source:'email',
+    priority:/urgent|asap|critical/i.test(subject+' '+(headers.importance||'')+' '+(headers['x-priority']||''))?'High':'Medium'};
+}
+/* Markdown: one or more "# Ticket: Title" blocks. */
+const TICKET_MD_FIELDS={reporter:'reporter',from:'reporter',priority:'priority',project:'project',module:'module',source:'source','source id':'externalId','external id':'externalId',id:'externalId',link:'sourceUrl',url:'sourceUrl',repo:'repoUrl',repository:'repoUrl',files:'files',customer:'customer',clinic:'customer',tags:'tags',received:'receivedAt',date:'receivedAt'};
+const TICKET_MD_SECTIONS={description:'description',details:'description',summary:'description','steps to reproduce':'steps',steps:'steps',reproduce:'steps',expected:'expected','expected behaviour':'expected','expected behavior':'expected',actual:'actual','actual behaviour':'actual','actual behavior':'actual','acceptance criteria':'criteria',acceptance:'criteria',criteria:'criteria',notes:'notes'};
+const TICKET_MD_TEMPLATE=`# Ticket: Booking page shows the wrong time zone
+- Reporter: Jane Doe <jane@example-clinic.com>
+- Priority: High
+- Project: Booking Widget Integration
+- Module: Appointments
+- Source: Zendesk
+- Source ID: 4821
+- Link: https://example.zendesk.com/agent/tickets/4821
+- Repo: https://github.com/prosper-health/booking-widget
+- Files: src/booking/time.js
+
+Patients in Arizona see appointment times one hour off on the booking page.
+
+## Steps to reproduce
+1. Set the clinic time zone to America/Phoenix
+2. Open the booking page in March
+3. Pick any provider
+
+## Expected
+Times match the clinic's local time.
+
+## Actual
+Times are shown one hour later.
+
+## Acceptance criteria
+- Times match the clinic time zone all year
+- A unit test covers a non-DST time zone
+
+# Ticket: Typo on the intake form submit button
+- Priority: Low
+- Module: Patient Registration
+
+The submit button on the intake form says "Sumbit". It should say "Submit".
+`;
+function parseTicketMarkdown(text){
+  const out=[],warnings=[];let cur=null,section='';
+  String(text||'').replace(/\r\n?/g,'\n').split('\n').forEach((raw,i)=>{
+    const line=raw.trim();let m;
+    if((m=line.match(/^#\s+(?:ticket\s*:\s*)?(.+)$/i))&&!line.startsWith('##')){cur={title:m[1].trim(),_line:i+1,description:[],steps:[],expected:[],actual:[],criteria:[],notes:[]};section='';out.push(cur);return;}
+    if(!cur){if(line)warnings.push(`Line ${i+1}: text before the first "# Ticket:" heading was ignored.`);return;}
+    if((m=line.match(/^#{2,4}\s+(.+)$/))){section=TICKET_MD_SECTIONS[m[1].trim().toLowerCase().replace(/:$/,'')]||'description';return;}
+    if(!section&&(m=line.match(/^[-*]\s*([A-Za-z ]{2,20}?)\s*:\s*(.+)$/))&&TICKET_MD_FIELDS[m[1].trim().toLowerCase()]){
+      const k=TICKET_MD_FIELDS[m[1].trim().toLowerCase()],v=m[2].trim();
+      if(k==='reporter'){const r=v.match(/^(.*?)\s*<([^>]+)>$/);cur.reporter={name:r?r[1].trim():(v.includes('@')?'':v),email:r?r[2].trim():(v.includes('@')?v:'')};}
+      else if(k==='tags')cur.tags=v.split(',').map(x=>x.trim()).filter(Boolean);
+      else cur[k]=v;return;}
+    const target=section||'description';if(Array.isArray(cur[target]))cur[target].push(raw.replace(/\s+$/,''));
+  });
+  const items=out.map(t=>{const o={...t};for(const k of ['description','steps','expected','actual','criteria','notes'])o[k]=t[k].join('\n').replace(/^\n+|\n+$/g,'');if(!o.title)warnings.push(`Line ${t._line}: ticket without a title skipped.`);return o;}).filter(t=>t.title);
+  return {items,warnings};
+}
+function ticketDuplicate(t){return tickets.find(x=>x.id!==t.id&&((t.externalId&&x.source===t.source&&x.externalId===t.externalId)||(x.title.trim().toLowerCase()===t.title.trim().toLowerCase()&&(x.reporter?.email||'')===(t.reporter?.email||'')&&x.status!=='dismissed')));}
+/* Storage and sync */
+function loadTicketsLocal(){try{tickets=JSON.parse(localStorage.getItem(TICKETS_KEY)||'[]')||[];}catch{tickets=[];}try{const s=JSON.parse(localStorage.getItem(TICKET_SETTINGS_KEY)||'null');if(s&&Array.isArray(s.rules))ticketSettings=s;}catch{}}
+function persistTickets(){localStorage.setItem(TICKETS_KEY,JSON.stringify(tickets));}
+async function syncTicket(t){if(!ticketsCloudReady||typeof sb==='undefined'||!sb)return;const {error}=await sb.from('pm_tickets').upsert({id:t.id,ticket:t,updated_at:t.updatedAt});if(error)deliveryNotice('Ticket saved on this device; cloud sync failed: '+error.message);}
+function saveTicket(t){t.updatedAt=new Date().toISOString();const i=tickets.findIndex(x=>x.id===t.id);if(i>-1)tickets[i]=t;else tickets.unshift(t);persistTickets();syncTicket(t);}
+async function saveTicketSettings(s){ticketSettings=s;localStorage.setItem(TICKET_SETTINGS_KEY,JSON.stringify(s));if(ticketsCloudReady){const {error}=await sb.from('pm_settings').upsert({id:'ticket_scoring',value:s,updated_at:new Date().toISOString()});if(error)deliveryNotice('Scoring settings saved on this device; cloud sync failed: '+error.message);}}
+// Score anything new (from the API or another board) and any open ticket scored under older settings.
+function scorePendingTickets(){const v=settingsVersion(ticketSettings);let n=0;for(const t of tickets){if(t.status==='new'||(t.status==='scored'&&t.score?.version!==v)){rescoreTicket(t);saveTicket(t);n++;}}return n;}
+async function loadTicketsCloud(){
+  loadTicketsLocal();
+  const [tr,sr]=await Promise.all([sb.from('pm_tickets').select('*'),sb.from('pm_settings').select('*').eq('id','ticket_scoring')]);
+  if(tr.error||sr.error){ticketsCloudReady=false;deliveryNotice('Support tickets are saved on this device only. Apply support_tickets.sql in Supabase to share them with the team.');return;}
+  ticketsCloudReady=true;
+  if(sr.data?.[0]?.value?.rules)ticketSettings=sr.data[0].value;localStorage.setItem(TICKET_SETTINGS_KEY,JSON.stringify(ticketSettings));
+  const byId=new Map((tr.data||[]).map(r=>[r.id,r.ticket]));
+  for(const local of tickets){const remote=byId.get(local.id);if(!remote||(local.updatedAt||'')>(remote.updatedAt||'')){byId.set(local.id,local);syncTicket(local);}}
+  tickets=[...byId.values()].sort((a,b)=>(b.receivedAt||'').localeCompare(a.receivedAt||''));persistTickets();
+}
+async function refreshTicketsFromCloud(){if(!ticketsCloudReady)return;const {data,error}=await sb.from('pm_tickets').select('*');if(error||!data)return;const local=new Map(tickets.map(t=>[t.id,t]));tickets=data.map(r=>{const l=local.get(r.id);return l&&(l.updatedAt||'')>(r.ticket.updatedAt||'')?l:r.ticket;}).sort((a,b)=>(b.receivedAt||'').localeCompare(a.receivedAt||''));persistTickets();scorePendingTickets();renderAll();}
+/* Routing: a person confirms; the ticket becomes a work item for the chosen owner. */
+function ticketToTaskDescription(t){
+  const parts=[t.description];
+  if(t.steps)parts.push('Steps to reproduce:\n'+t.steps);
+  if(t.expected)parts.push('Expected:\n'+t.expected);
+  if(t.actual)parts.push('Actual:\n'+t.actual);
+  const who=[t.reporter?.name,t.reporter?.email&&`<${t.reporter.email}>`].filter(Boolean).join(' ');
+  parts.push(`From support ticket${t.externalId?' '+t.externalId:''} (${t.source})${who?' reported by '+who:''}${t.sourceUrl?': '+t.sourceUrl:''}`);
+  return parts.filter(Boolean).join('\n\n');
+}
+// Returns '' on success or an error message.
+function routeTicket(id,route,opts={}){
+  const t=tickets.find(x=>x.id===id);if(!t)return 'Ticket not found.';
+  if(t.status==='routed')return 'This ticket has already been routed.';
+  if(!['agent','human'].includes(route))return 'Choose Dev Agent or Human Developer.';
+  if(!t.score)rescoreTicket(t);
+  const overridden=route!==t.score.recommendation,note=String(opts.note||'').trim();
+  if(overridden&&!note)return `Add a note explaining why you are overriding the recommendation (${ROUTE_LABEL[t.score.recommendation]}).`;
+  if(route==='human'&&!opts.assignee)return 'Choose the developer who will own this ticket.';
+  if(route==='agent'&&!opts.reviewer)return 'Choose the human reviewer for the agent\'s work.';
+  if(route==='agent'&&t.score.blocked.length)return 'Blocked tickets (patient data, security or outages) must go to a Human Developer.';
+  const reviewer=members.find(m=>m.id===opts.reviewer);
+  const task=normalizeTask({id:uid(),title:t.title,desc:ticketToTaskDescription(t),module:t.module,status:'ready',priority:t.priority,
+    assignee:route==='human'?opts.assignee:(opts.assignee||reviewer?.name||''),due:'',progress:0,storyPoints:0,sprintId:'',projectId:t.projectId||'',notes:t.notes||'',blockedBy:[],comments:[],
+    delivery:{...defaultDelivery(),type:'task',reviewer:opts.reviewer||'',objective:t.title,criteria:t.criteria||'The problem described in the ticket no longer occurs.',files:t.files||'',repoUrl:t.repoUrl||'',
+      agentOwner:route==='agent'?'Claude Code (GitHub Actions)':'',ticketId:t.id,route}});
+  const issue=validateWorkItem(task);if(issue)return issue;
+  tasks.push(task);markDeliveryPending(task);recordEvent('task',task.id,'created_from_ticket',null,task,{ticketId:t.id,route,overridden});save();
+  t.status='routed';t.routing={decision:route,recommended:t.score.recommendation,score:t.score.value,overridden,note,by:currentUser,at:new Date().toISOString(),taskId:task.id};
+  saveTicket(t);return '';
+}
+function dismissTicket(id,note){const t=tickets.find(x=>x.id===id);if(!t||t.status==='routed')return 'Only open tickets can be dismissed.';if(!String(note||'').trim())return 'Add a short note saying why it is dismissed (duplicate, not a bug, answered by support...).';t.status='dismissed';t.routing={decision:'dismissed',note:String(note).trim(),by:currentUser,at:new Date().toISOString()};saveTicket(t);return '';}
+function reopenTicket(id){const t=tickets.find(x=>x.id===id);if(!t||t.status!=='dismissed')return;t.status='scored';t.routing=null;rescoreTicket(t);saveTicket(t);}
+/* Support Tickets tab UI */
+let ticketQuery='';
+function ticketScoreClass(t){if(!t.score)return '';if(t.score.blocked.length)return 'blocked';return t.score.recommendation==='agent'?'agent':'human';}
+function ticketReasons(t){return (t.score?.reasons||[]).map(r=>`<li class="${r.blocker?'tr-block':r.points>0?'tr-plus':'tr-minus'}"><span>${r.blocker?'Always human':(r.points>0?'+':'')+r.points}</span>${safe(r.label)}</li>`).join('')||'<li>No signals found.</li>';}
+function memberOptions(sel,blank){return `<option value="">${blank}</option>`+members.map(m=>`<option value="${safe(m.id)}"${m.id===sel?' selected':''}>${safe(m.name)}</option>`).join('');}
+function renderTickets(){
+  const el=document.getElementById('tickets-view');if(!el)return;
+  // Don't wipe a decision someone is typing when another change re-renders the board.
+  const ae=document.activeElement;if(el.contains(ae)&&ae.matches('input,select,textarea')&&ae.id!=='ticket-search'){const n=tickets.filter(t=>t.status==='new'||t.status==='scored').length;document.getElementById('ticket-count').textContent=n?`(${n})`:'';return;}
+  const open=tickets.filter(t=>t.status==='new'||t.status==='scored');
+  document.getElementById('ticket-count').textContent=open.length?`(${open.length})`:'';
+  const agentN=open.filter(t=>t.score?.recommendation==='agent').length;
+  el.innerHTML=`<div class="delivery-row"><h2>Support Tickets</h2><div class="delivery-actions"><button class="btn btn-secondary" onclick="openTicketEmail()">From email</button><button class="btn btn-secondary" onclick="openTicketImport()">Import .md</button><button class="btn btn-secondary" onclick="openTicketSettings()">Scoring</button><button class="btn btn-primary" onclick="openTicketEditor()">+ Ticket</button></div></div>
+  <p class="delivery-muted">Each ticket is scored for how safely a Dev Agent could fix it (0–100, agent at ${safe(ticketSettings.threshold)} or above). A person confirms or overrides every assignment.${ticketsCloudReady?'':' Tickets are saved on this device only until support_tickets.sql is applied.'}</p>
+  <div class="ticket-bar"><div class="ticket-tabs" role="tablist">${[['open',`Awaiting decision (${open.length})`],['routed','Routed'],['dismissed','Dismissed'],['all','All']].map(([k,l])=>`<button role="tab" aria-selected="${ticketFilter===k}" class="ticket-tab${ticketFilter===k?' on':''}" onclick="ticketFilter='${k}';renderTickets()">${l}</button>`).join('')}</div><input id="ticket-search" class="search" placeholder="Search tickets" aria-label="Search tickets" value="${safe(ticketQuery)}" oninput="ticketQuery=this.value;renderTicketList()"><span class="delivery-muted">${agentN} recommended for the Dev Agent · ${open.length-agentN} for developers</span></div>
+  <div id="ticket-list"></div>`;
+  renderTicketList();
+}
+function renderTicketList(){
+  const el=document.getElementById('ticket-list');if(!el)return;
+  const q=ticketQuery.trim().toLowerCase();
+  const list=tickets.filter(t=>(ticketFilter==='all'||(ticketFilter==='open'?(t.status==='new'||t.status==='scored'):t.status===ticketFilter))&&(!activeProjectId||t.projectId===activeProjectId||!t.projectId)&&(!q||ticketText(t).toLowerCase().includes(q)||(t.reporter?.name||'').toLowerCase().includes(q)||(t.reporter?.email||'').toLowerCase().includes(q)));
+  el.innerHTML=list.map(ticketCard).join('')||`<div class="delivery-panel">${tickets.length?'No tickets match this view.':'No tickets yet. Add one with + Ticket, paste an email with From email, or import a Markdown file.'}</div>`;
+  el.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
+  el.querySelectorAll('[data-route]').forEach(b=>b.onclick=()=>{const id=b.dataset.ticket,err=routeTicket(id,b.dataset.route,{assignee:document.getElementById('tk-assignee-'+id)?.value,reviewer:document.getElementById('tk-reviewer-'+id)?.value,note:document.getElementById('tk-note-'+id)?.value});if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderAll();});
+  el.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>{const id=b.dataset.dismiss,err=dismissTicket(id,document.getElementById('tk-note-'+id)?.value);if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderTickets();});
+}
+function ticketCard(t){
+  const s=t.score,cls=ticketScoreClass(t),rec=s?.recommendation,p=projects.find(p=>p.id===t.projectId);
+  const meta=[t.source,t.reporter?.name||t.reporter?.email,t.receivedAt&&new Date(t.receivedAt).toLocaleDateString(),t.priority,p?.name||t.projectName,t.module].filter(Boolean).map(safe).join(' · ');
+  const dup=(t.status==='new'||t.status==='scored')&&ticketDuplicate(t);
+  const decided=t.status==='routed'?`<p class="ticket-decided">Routed to <strong>${safe(ROUTE_LABEL[t.routing.decision])}</strong> by ${safe(t.routing.by)} on ${safe(new Date(t.routing.at).toLocaleDateString())}${t.routing.overridden?` (overrode ${safe(ROUTE_LABEL[t.routing.recommended])}: ${safe(t.routing.note)})`:''}. <button class="btn btn-secondary btn-sm" data-open-work="${safe(t.routing.taskId)}">Open work item</button></p>`
+    :t.status==='dismissed'?`<p class="ticket-decided">Dismissed by ${safe(t.routing?.by)}: ${safe(t.routing?.note)} <button class="btn btn-secondary btn-sm" onclick="reopenTicket('${safe(t.id)}');renderTickets()">Reopen</button></p>`
+    :`<div class="ticket-decide"><div class="form-row"><div class="form-group"><label for="tk-assignee-${safe(t.id)}">Developer (owner)</label><select id="tk-assignee-${safe(t.id)}"><option value="">Choose developer</option>${members.map(m=>`<option value="${safe(m.name)}">${safe(m.name)}</option>`).join('')}</select></div><div class="form-group"><label for="tk-reviewer-${safe(t.id)}">Reviewer for agent work</label><select id="tk-reviewer-${safe(t.id)}">${memberOptions('','Choose reviewer')}</select></div></div>
+      <div class="form-group"><label for="tk-note-${safe(t.id)}">Note${rec?` (required to override or dismiss)`:''}</label><input id="tk-note-${safe(t.id)}" type="text" placeholder="Why, in a sentence"></div>
+      <p class="ticket-msg" id="tk-msg-${safe(t.id)}" role="alert"></p>
+      <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
+  return `<article class="delivery-panel ticket ${cls}"><div class="ticket-head"><div class="ticket-score ${cls}" title="Agent suitability score"><b>${s?s.value:'–'}</b><span>${s?'/ 100':'unscored'}</span></div><div class="ticket-main"><h3>${safe(t.title)}</h3><p class="delivery-muted">${meta}${t.sourceUrl&&httpUrl(t.sourceUrl)?` · <a href="${safe(t.sourceUrl)}" target="_blank" rel="noopener noreferrer">Original ticket</a>`:''}</p>
+    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}</p></div></div>
+    <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
+    ${decided}</article>`;
+}
+/* Ticket editor (new, edit, from email) with live score */
+function ticketFormValues(){const v=id=>document.getElementById(id).value;return {title:v('tk-title'),description:v('tk-desc'),steps:v('tk-steps'),expected:v('tk-expected'),actual:v('tk-actual'),criteria:v('tk-criteria'),priority:v('tk-priority'),projectId:v('tk-project'),module:v('tk-module'),files:v('tk-files'),repoUrl:v('tk-repo'),reporter:{name:v('tk-rname'),email:v('tk-remail')},source:v('tk-source'),externalId:v('tk-extid'),sourceUrl:v('tk-surl')};}
+function ticketLivePreview(){const x=normalizeTicketInput(ticketFormValues());const s=scoreTicket(x,ticketSettings,{modules:ticketModules(x)});document.getElementById('tk-live').innerHTML=`<div class="ticket-score ${s.blocked.length?'blocked':s.recommendation}"><b>${s.value}</b><span>/ 100</span></div><div><strong>${s.blocked.length?'Human Developer (blocked)':'Recommended: '+ROUTE_LABEL[s.recommendation]}</strong><ul class="ticket-reasons">${ticketReasons({score:s})}</ul></div>`;}
+function ticketModuleSelect(sel){const p=projects.find(p=>p.id===document.getElementById('tk-project').value);document.getElementById('tk-module').innerHTML=moduleOptions(p?projectModules(p):allModuleNames(),sel||'','— No module —');document.getElementById('tk-module').value=sel||'';}
+function openTicketEditor(id,draft){
+  ticketEditId=id||null;const t=id?tickets.find(x=>x.id===id):normalizeTicketInput({...(draft||{}),projectId:draft?.projectId||activeProjectId,title:draft?.title||''},draft?.source||'manual');
+  document.getElementById('tk-modal-title').textContent=id?'Edit ticket':(draft?.source==='email'?'New ticket from email':'New ticket');
+  const set=(k,v)=>{document.getElementById(k).value=v||'';};
+  set('tk-title',t.title);set('tk-desc',t.description);set('tk-steps',t.steps);set('tk-expected',t.expected);set('tk-actual',t.actual);set('tk-criteria',t.criteria);set('tk-files',t.files);set('tk-repo',t.repoUrl);set('tk-rname',t.reporter?.name);set('tk-remail',t.reporter?.email);set('tk-source',t.source);set('tk-extid',t.externalId);set('tk-surl',t.sourceUrl);
+  document.getElementById('tk-priority').innerHTML=TICKET_PRIORITIES.map(p=>`<option${p===t.priority?' selected':''}>${p}</option>`).join('');document.getElementById('tk-priority').value=t.priority;
+  document.getElementById('tk-project').innerHTML='<option value="">— No project —</option>'+projects.map(p=>`<option value="${safe(p.id)}">${safe(p.name)}</option>`).join('');document.getElementById('tk-project').value=t.projectId||'';
+  ticketModuleSelect(t.module);document.getElementById('tk-error').style.display='none';ticketDraftSource=t;
+  ticketLivePreview();document.getElementById('ticket-overlay').classList.add('open');document.getElementById('tk-title').focus();
+}
+function closeTicketEditor(){document.getElementById('ticket-overlay').classList.remove('open');ticketEditId=null;}
+function saveTicketEditor(){
+  const vals=ticketFormValues(),err=document.getElementById('tk-error');
+  if(!vals.title.trim()){err.textContent='A ticket needs a title.';err.style.display='block';return;}
+  if(vals.sourceUrl&&!httpUrl(vals.sourceUrl)||vals.repoUrl&&!httpUrl(vals.repoUrl)){err.textContent='Links must start with http:// or https://';err.style.display='block';return;}
+  const before=ticketEditId&&tickets.find(x=>x.id===ticketEditId);
+  const t=normalizeTicketInput({...vals,id:before?.id||ticketDraftSource?.id,receivedAt:before?.receivedAt||ticketDraftSource?.receivedAt},vals.source||'manual');
+  if(before){t.status=before.status==='new'?'scored':before.status;t.routing=before.routing;}
+  if(t.status!=='routed')rescoreTicket(t);else t.score=before.score;
+  saveTicket(t);closeTicketEditor();ticketFilter=t.status==='routed'?'routed':'open';switchTab('tickets');
+}
+/* From email */
+function openTicketEmail(){document.getElementById('tke-raw').value='';document.getElementById('tke-file').value='';document.getElementById('tke-error').style.display='none';document.getElementById('ticket-email-overlay').classList.add('open');document.getElementById('tke-raw').focus();}
+async function readTicketEmailFile(f){if(!f)return;if(f.size>2*1024*1024){const e=document.getElementById('tke-error');e.textContent='That email file is larger than 2 MB.';e.style.display='block';return;}document.getElementById('tke-raw').value=await f.text();}
+function useTicketEmail(){const raw=document.getElementById('tke-raw').value,e=document.getElementById('tke-error');if(!raw.trim()){e.textContent='Paste an email or choose a .eml file first.';e.style.display='block';return;}const d=parseEmailToTicket(raw);document.getElementById('ticket-email-overlay').classList.remove('open');openTicketEditor(null,d);}
+/* Markdown import */
+let ticketImportPlan=null;
+function openTicketImport(){ticketImportPlan=null;document.getElementById('tki-file').value='';document.getElementById('tki-paste').value='';document.getElementById('tki-preview').innerHTML='<p class="delivery-muted">Choose a file or paste Markdown to see a preview. Nothing is saved until you click Import.</p>';const go=document.getElementById('tki-go');go.disabled=true;go.textContent='Import';document.getElementById('ticket-import-overlay').classList.add('open');}
+async function readTicketImportFile(f){if(!f)return;if(f.size>1024*1024){document.getElementById('tki-preview').innerHTML='<p style="color:var(--red)">That file is larger than 1 MB.</p>';return;}previewTicketImport(await f.text(),f.name);}
+function previewTicketImport(text,name){
+  const parsed=parseTicketMarkdown(text);
+  const rows=parsed.items.map(it=>{const t=normalizeTicketInput(it,it.source||'markdown');rescoreTicket(t);const warn=[];if(it.project&&!t.projectId)warn.push(`No project named "${it.project}"; imported without a project.`);const dup=ticketDuplicate(t);if(dup)warn.push('Already in tickets; skipped.');return {t,warn,skip:!!dup,line:it._line};});
+  ticketImportPlan=rows;const ready=rows.filter(r=>!r.skip);
+  document.getElementById('tki-preview').innerHTML=`<p style="margin-bottom:10px"><strong>${ready.length}</strong> ticket(s) ready from ${safe(name)}${rows.length-ready.length?` · ${rows.length-ready.length} skipped`:''}</p>${parsed.warnings.length?`<p class="delivery-muted">${parsed.warnings.map(safe).join('<br>')}</p>`:''}<div style="overflow:auto;max-height:46vh"><table class="list-table"><thead><tr><th>Line</th><th>Title</th><th>Priority</th><th>Project / module</th><th>Score</th><th>Recommendation</th><th>Notes</th></tr></thead><tbody>${rows.map(r=>`<tr style="${r.skip?'opacity:.45':''}"><td>${r.line}</td><td>${safe(r.t.title)}</td><td>${safe(r.t.priority)}</td><td>${safe([projects.find(p=>p.id===r.t.projectId)?.name,r.t.module].filter(Boolean).join(' / ')||'—')}</td><td>${r.t.score.value}</td><td>${r.t.score.blocked.length?'Human (blocked)':ROUTE_LABEL[r.t.score.recommendation]}</td><td style="color:var(--yellow)">${r.warn.map(safe).join(' ')}</td></tr>`).join('')||'<tr><td colspan="7">No tickets found. Start each one with "# Ticket: Title".</td></tr>'}</tbody></table></div>`;
+  const go=document.getElementById('tki-go');go.disabled=!ready.length;go.textContent=ready.length?`Import ${ready.length} ticket${ready.length>1?'s':''}`:'Import';
+}
+function runTicketImport(){if(!ticketImportPlan)return;const ready=ticketImportPlan.filter(r=>!r.skip);for(const r of ready)saveTicket(r.t);document.getElementById('ticket-import-overlay').classList.remove('open');ticketImportPlan=null;ticketFilter='open';switchTab('tickets');}
+async function copyTicketTemplate(){const ta=document.getElementById('tki-template');try{await navigator.clipboard.writeText(ta.value);document.getElementById('tki-copied').textContent='Copied.';}catch{ta.select();}}
+/* Scoring settings */
+function openTicketSettings(){
+  const s=ticketSettings;
+  document.getElementById('tks-body').innerHTML=`<div class="form-row"><div class="form-group"><label for="tks-threshold">Agent threshold (0–100)</label><input id="tks-threshold" type="number" min="0" max="100" value="${safe(s.threshold)}"></div><div class="form-group"><label for="tks-base">Starting score</label><input id="tks-base" type="number" min="0" max="100" value="${safe(s.base)}"></div></div>
+  <h4>Signals</h4><p class="delivery-muted">Positive points make a ticket more suitable for the Dev Agent; negative points less. Keyword lists are comma separated.</p>
+  ${s.rules.map((r,i)=>`<div class="tks-rule"><label class="delivery-check"><input type="checkbox" id="tks-on-${i}"${r.on===false?'':' checked'}>${safe(r.label)}</label><input type="number" id="tks-pts-${i}" value="${safe(r.points)}" aria-label="Points for ${safe(r.label)}">${r.keywords?`<input type="text" id="tks-kw-${i}" value="${safe(r.keywords.join(', '))}" aria-label="Keywords for ${safe(r.label)}">`:''}</div>`).join('')}
+  <h4>Always a Human Developer</h4><p class="delivery-muted">A ticket that mentions any of these can never be assigned to the Dev Agent.</p>
+  ${s.blockers.map((b,i)=>`<div class="tks-rule"><label class="delivery-check"><input type="checkbox" id="tks-bon-${i}"${b.on===false?'':' checked'}>${safe(b.label)}</label><input type="text" id="tks-bkw-${i}" value="${safe(b.keywords.join(', '))}" aria-label="Keywords for ${safe(b.label)}"></div>`).join('')}
+  <p class="ticket-msg" id="tks-error" role="alert"></p>`;
+  document.getElementById('ticket-settings-overlay').classList.add('open');
+}
+function readTicketSettingsForm(){
+  const num=id=>Number(document.getElementById(id).value),kw=id=>document.getElementById(id).value.split(',').map(x=>x.trim()).filter(Boolean);
+  const s=JSON.parse(JSON.stringify(ticketSettings));
+  s.threshold=num('tks-threshold');s.base=num('tks-base');
+  if(!Number.isFinite(s.threshold)||s.threshold<0||s.threshold>100||!Number.isFinite(s.base)||s.base<0||s.base>100)return 'Threshold and starting score must be between 0 and 100.';
+  s.rules.forEach((r,i)=>{r.on=document.getElementById('tks-on-'+i).checked;const p=num('tks-pts-'+i);r.points=Number.isFinite(p)?Math.max(-100,Math.min(100,Math.round(p))):r.points;if(r.keywords)r.keywords=kw('tks-kw-'+i);});
+  s.blockers.forEach((b,i)=>{b.on=document.getElementById('tks-bon-'+i).checked;b.keywords=kw('tks-bkw-'+i);});
+  return s;
+}
+function saveTicketSettingsForm(){const s=readTicketSettingsForm();if(typeof s==='string'){const e=document.getElementById('tks-error');e.textContent=s;e.style.display='block';return;}saveTicketSettings(s);const n=scorePendingTickets();document.getElementById('ticket-settings-overlay').classList.remove('open');renderAll();if(n)deliveryNotice(`Rescored ${n} open ticket(s) with the new settings.`);}
+function resetTicketSettings(){ticketSettings=defaultTicketSettings();openTicketSettings();}
+function installTicketsUI(){
+  const css=document.createElement('style');
+  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
+  document.head.appendChild(css);
+  const tab=document.createElement('div');tab.className='tab';tab.innerHTML='Support Tickets <span id="ticket-count"></span>';tab.onclick=()=>switchTab('tickets');document.querySelector('.tabs').appendChild(tab);
+  const view=document.createElement('div');view.id='tickets-view';view.className='delivery-view';document.getElementById('reviews-view').after(view);
+  const modal=(id,title,body,footer,width=720)=>{const m=document.createElement('div');m.id=id;m.className='overlay';m.onclick=closeOnOverlay;m.innerHTML=`<div class="modal" style="width:${width}px;max-width:96vw"><div class="modal-header"><div class="modal-title">${title}</div><button class="modal-close" aria-label="Close" onclick="document.getElementById('${id}').classList.remove('open')">✕</button></div><div class="modal-body">${body}</div><div class="modal-footer">${footer}</div></div>`;document.body.appendChild(m);};
+  const f=(label,id,kind='text',extra='')=>`<div class="form-group"><label for="${id}">${label}</label>${kind==='textarea'?`<textarea id="${id}" oninput="ticketLivePreview()" ${extra}></textarea>`:`<input id="${id}" type="${kind}" oninput="ticketLivePreview()" ${extra}>`}</div>`;
+  modal('ticket-overlay','<span id="tk-modal-title">New ticket</span>',`<div id="tk-live"></div>${f('Title *','tk-title')}${f('Description','tk-desc','textarea')}${f('Steps to reproduce','tk-steps','textarea','placeholder="1. ...&#10;2. ..."')}<div class="form-row">${f('Expected','tk-expected','textarea')}${f('Actual','tk-actual','textarea')}</div>${f('Acceptance criteria','tk-criteria','textarea','placeholder="One per line"')}
+    <div class="form-row"><div class="form-group"><label for="tk-priority">Priority</label><select id="tk-priority" onchange="ticketLivePreview()"></select></div><div class="form-group"><label for="tk-project">Project</label><select id="tk-project" onchange="ticketModuleSelect();ticketLivePreview()"></select></div><div class="form-group"><label for="tk-module">Module</label><select id="tk-module" onchange="ticketLivePreview()"></select></div></div>
+    <div class="form-row">${f('Files or screens involved','tk-files')}${f('GitHub repository URL','tk-repo','url')}</div>
+    <div class="form-row">${f('Reporter name','tk-rname')}${f('Reporter email','tk-remail','email')}</div>
+    <details class="delivery-details"><summary>Source system</summary><div class="form-row">${f('Source','tk-source','text','placeholder="manual, email, zendesk..."')}${f('Source ticket ID','tk-extid')}</div>${f('Link to the original ticket','tk-surl','url')}</details>
+    <p class="ticket-msg" id="tk-error" role="alert"></p>`,`<button class="btn btn-secondary" onclick="closeTicketEditor()">Cancel</button><button class="btn btn-primary" onclick="saveTicketEditor()">Save ticket</button>`);
+  modal('ticket-email-overlay','New ticket from email',`<p class="delivery-muted" style="margin-bottom:10px">Paste the email, ideally including its From, Subject and Date lines, or choose a saved .eml file (in Outlook: drag the email to your desktop, or File > Save As). You can review everything before saving.</p><div class="form-group"><label for="tke-file">Email file (.eml)</label><input id="tke-file" type="file" accept=".eml,.txt,message/rfc822,text/plain" onchange="readTicketEmailFile(this.files[0])"></div><div class="form-group"><label for="tke-raw">Email text</label><textarea id="tke-raw" rows="12" placeholder="From: Jane Doe &lt;jane@clinic.com&gt;&#10;Subject: Booking page shows wrong time&#10;&#10;Hi team, ..."></textarea></div><p class="ticket-msg" id="tke-error" role="alert"></p>`,`<button class="btn btn-secondary" onclick="document.getElementById('ticket-email-overlay').classList.remove('open')">Cancel</button><button class="btn btn-primary" onclick="useTicketEmail()">Read email</button>`);
+  modal('ticket-import-overlay','Import tickets from Markdown',`<div class="form-group"><label for="tki-file">Markdown file (.md)</label><input type="file" id="tki-file" accept=".md,.markdown,.txt,text/markdown,text/plain" onchange="readTicketImportFile(this.files[0])"></div><details class="delivery-details"><summary>Or paste Markdown</summary><textarea id="tki-paste" rows="8"></textarea><button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="previewTicketImport(document.getElementById('tki-paste').value,'pasted text')">Preview pasted text</button></details><details class="delivery-details"><summary>Format and template</summary><p class="delivery-muted">Start each ticket with "# Ticket: Title", add "- Key: value" lines (Reporter, Priority, Project, Module, Source, Source ID, Link, Repo, Files), free text for the description, and optional "## Steps to reproduce", "## Expected", "## Actual", "## Acceptance criteria" sections.</p><textarea id="tki-template" rows="10" readonly>${safe(TICKET_MD_TEMPLATE)}</textarea><button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="copyTicketTemplate()">Copy template</button> <span id="tki-copied" class="delivery-muted"></span></details><div id="tki-preview"></div>`,`<button class="btn btn-secondary" onclick="document.getElementById('ticket-import-overlay').classList.remove('open')">Close</button><button class="btn btn-primary" id="tki-go" disabled onclick="runTicketImport()">Import</button>`,860);
+  modal('ticket-settings-overlay','Ticket scoring',`<div id="tks-body"></div>`,`<button class="btn btn-secondary" onclick="resetTicketSettings()">Reset to defaults</button><button class="btn btn-secondary" onclick="document.getElementById('ticket-settings-overlay').classList.remove('open')">Cancel</button><button class="btn btn-primary" onclick="saveTicketSettingsForm()">Save and rescore</button>`);
+}
 /* Agent execution: starts Claude Code in GitHub Actions through the Vercel /api endpoints,
    then polls the run and feeds the draft PR, summary and run log into evidence and the review inbox. */
 const AGENT_PASS_KEY='emr-agent-pass';
@@ -2425,12 +2749,15 @@ async function pollAgentRuns(force=false){
 }
 installDeliveryUI();
 installImportUI();
+installTicketsUI();
+loadTicketsLocal();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
   loadData();
 } else {
   loadLocal();
   setDbStatus('local','Local');
+  scorePendingTickets();
   renderAll();
 }
 if(typeof setInterval==='function'){setInterval(pollAgentRuns,AGENT_POLL_MS);setTimeout(()=>pollAgentRuns(true),4000);}

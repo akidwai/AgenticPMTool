@@ -206,3 +206,16 @@ The first live runs on the preview reached Claude Code but failed with "Credit b
 **Agent:** Claude Opus 5.5 (Cowork)
 
 Dry run on preview agentic-pm-tool-j7acv0nhs opened draft PR #1 in akidwai/agent-sandbox; the board moved the task to Testing and the Review Inbox. Bug found: the failure question written by earlier failed runs stayed on the task. Agent-written questions are now flagged (`delivery.agentQuestion`) and cleared by a successful run or a new run; user-written questions are kept. Run log evidence notes now name the run type and short key.
+
+---
+
+## 2026-11-28 - Support tickets: intake, scoring, human-confirmed routing
+
+**Agent:** Claude Opus 5.5 (Cowork)
+
+Asif wants support tickets scored and routed to a Dev Agent or a Human Developer. Tickets come by Markdown and email for now. Later they will come from a separate Intelligent Ticketing System and tools like Zendesk, Freshdesk, Jira, HubSpot and GoHighLevel through an API. Choices: email by paste or .eml, a rule-based scorecard, and suggest-then-confirm routing.
+
+**Files added:** `support_tickets.sql`, `api/tickets.js`, `api/_tickets.js`, `tickets/README.md`, `tests/tickets-api.cjs`, `tests/tickets-dom.cjs`
+**Files changed:** `healthforcehub-pm.html` (Support Tickets tab, scoring, email and Markdown intake, routing, settings, Kanban chips, realtime), `AGENTS.md`, `.brain/ARCHITECTURE.md`
+
+**Verification:** seven suites pass (tickets: about 70 checks covering scoring and blockers, email and Markdown parsing, routing rules, import duplicates, settings rescoring, escaping, API auth, idempotency and read-back). UI checked in Chromium with no errors.

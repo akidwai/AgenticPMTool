@@ -16,7 +16,7 @@ python serve.py
 ```
 Agent runs need the `/api` functions, so they only work on Vercel (or `vercel dev`).
 
-Tests: `node tests/delivery-workflows.cjs`, `node tests/agent-api.cjs`, and with linkedom on `NODE_PATH`: `tests/delivery-dom.cjs`, `tests/agent-dom.cjs`, `tests/modules-import-dom.cjs`.
+Tests: `node tests/delivery-workflows.cjs`, `node tests/agent-api.cjs`, and with linkedom on `NODE_PATH`: `tests/delivery-dom.cjs`, `tests/agent-dom.cjs`, `tests/modules-import-dom.cjs`, `tests/tickets-dom.cjs`; plus `node tests/tickets-api.cjs`.
 
 ## Key files
 | Path | Purpose |
@@ -27,6 +27,8 @@ Tests: `node tests/delivery-workflows.cjs`, `node tests/agent-api.cjs`, and with
 | `.brain/SCHEMA.md` | Data model reference |
 | `.brain/BUILD_LOG.md` | Append-only work journal |
 | `api/` | Vercel functions that start and track Claude Code agent runs (no npm deps) |
+| `support_tickets.sql` | Additive migration: `pm_tickets` and `pm_settings` (+ realtime) |
+| `tickets/README.md` | Ticket intake API, normalized format, scoring rules, adapter notes |
 | `project_modules.sql` | Additive migration: `projects.modules` jsonb for per-project module lists |
 | `agent-workflow/` | GitHub Actions workflow to copy into target repos + setup guide |
 
@@ -47,6 +49,8 @@ Tests: `node tests/delivery-workflows.cjs`, `node tests/agent-api.cjs`, and with
 - Do not add auth gates (current team is small and internal)
 
 ## Current status
+Support tickets (2026-11-28): a Support Tickets tab takes tickets from Markdown, pasted email / .eml, and `POST /api/tickets` (any helpdesk, CRM or the planned Intelligent Ticketing System). Each ticket gets a tunable rule-based 0–100 agent-suitability score; patient data, security/login and outages always route to a human. A person accepts or overrides (override needs a note) and the ticket becomes a work item for a Dev Agent (with reviewer) or a Human Developer. Storage: `pm_tickets` / `pm_settings` via `support_tickets.sql`. API and format: `tickets/README.md`.
+
 Projects and import (2026-11-27): each project owns an editable module list (project card chips + "Edit modules"; stored in `projects.modules` after `project_modules.sql`, otherwise per device). "Import .md" in the header turns a Markdown file into tasks with a preview first; the format is in the downloadable template (`TASK_MD_TEMPLATE`). Agent runs confirm in-page (no browser pop-ups).
 
 Agent execution (2026-11-26): "Run Agent on GitHub" starts Claude Code in GitHub Actions on the work item's repo via `api/agent-run.js`; the board polls `api/agent-status.js`, records the draft PR, summary and run log as evidence, and routes the item to the human review inbox. Setup: `agent-workflow/README.md`.

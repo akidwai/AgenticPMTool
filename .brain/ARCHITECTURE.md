@@ -1,5 +1,14 @@
 # ARCHITECTURE - HealthForceHub PM
 
+## Support Tickets and Routing (2026-11-28)
+Goal: support tickets from any system are scored for how safely a Dev Agent could fix them, then a person routes each one to the Dev Agent or a Human Developer.
+
+Intake is source-agnostic. Every source produces the same normalized ticket: title, description, steps, expected, actual, criteria, priority, project, module, files, repoUrl, reporter, source, externalId, sourceUrl. Today the sources are Markdown import, pasted email or .eml (parsed in the browser: headers, multipart, quoted-printable, quoted replies), and `POST /api/tickets`. The API is for future adapters: the Intelligent Ticketing System, Zendesk, Freshdesk, Jira, HubSpot, GoHighLevel. The API only validates, de-duplicates and stores: id = hash(source + externalId), and a re-send updates content but never undoes a routing decision. `GET /api/tickets` returns score, routing and the linked work item's status so the source system can sync back. The API authenticates callers with `TICKET_INTAKE_KEY` and writes with the public anon key, the same access level the board has.
+
+Scoring runs in the browser (`scoreTicket`, a pure function) so there is one implementation. New tickets, from any board or the API, are scored on load or realtime refresh. Open tickets are rescored when the settings change; routed tickets keep the score they were decided on. Rules are weighted signals starting from a base (default 40, agent at 70 or above). Blockers (patient data, security/login/permissions, outage/data loss) force a human and disable the agent button. Keywords match at word starts, and short ones (phi, dob) must also end at a word end. Settings are stored in `pm_settings` (id `ticket_scoring`).
+
+Routing is human-confirmed. Overriding a recommendation or dismissing a ticket needs a note. Accepting creates a Ready for Dev work item linked both ways (`delivery.ticketId` and `ticket.routing.taskId`). An agent route needs a reviewer and sets the agent owner, but a person still clicks Run Agent. Kanban shows Ticket and Agent queue chips.
+
 ## Project Modules and Markdown Import (2026-11-27)
 Modules moved from one hard-coded EMR list to a per-project list (`project.modules`, ordered strings). Until a list is set explicitly (project editor, cloud, or import), `projectModules()` derives it live from the modules the project's tasks use, so older data needs no backfill. Renaming a module rewrites the module on that project's tasks; removing one clears it (shown in the editor before saving). Storage: `projects.modules` jsonb via `project_modules.sql`. The app probes the column and, if missing, keeps lists in `emr-project-modules` on the device and shows a notice. The task form, module filter and analytics bars all read the active project's list.
 
