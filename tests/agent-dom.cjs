@@ -126,6 +126,14 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   assert.equal(task().status,'done');
 
   // No-change and timeout paths via the pure status applier.
+  // A failed run records why, and shows it in the review question, the run panel and the Kanban card.
+  run(`globalThis.fz={id:'fz',title:'fz',status:'inprogress',priority:'Low',project:'',module:'',delivery:{...defaultDelivery(),reviewer:members[0].id,evidence:[],agentRun:{key:'f0f0f0f0',repo:'a/b',branch:'hfh-agent/f0f0f0f0',status:'running',startedAt:new Date().toISOString()}}}`);
+  run("applyAgentStatus(fz,{found:true,status:'completed',conclusion:'failure',runUrl:'https://github.com/a/b/actions/runs/7',boardStatus:'failed',failure:{step:'Run Claude Code',message:'401 Invalid bearer token'},pr:null})");
+  assert.equal(run('agentFailureText(fz.delivery.agentRun)'),'Failed at "Run Claude Code": 401 Invalid bearer token');
+  assert.match(run('fz.delivery.reviewQuestion'),/Reason: Failed at "Run Claude Code": 401 Invalid bearer token\./);
+  assert.match(run('agentRunLinks(fz.delivery.agentRun)'),/401 Invalid bearer token/);
+  assert.match(run('agentRunLinks({...fz.delivery.agentRun,failure:{step:\'<b>x</b>\',message:\'\'}})'),/&lt;b&gt;/);
+  assert.equal(run("agentFailureText({status:'running',failure:{step:'x'}})"),'');
   run(`globalThis.w={id:'w',title:'w',status:'inprogress',delivery:{...defaultDelivery(),reviewer:members[0].id,evidence:[],agentRun:{key:'k1k1k1k1',repo:'a/b',branch:'hfh-agent/k1k1k1k1',status:'queued',startedAt:new Date(Date.now()-20*60*1000).toISOString()}}}`);
   assert.equal(run("applyAgentStatus(w,{found:false,boardStatus:'queued'})"),true);
   assert.equal(run('w.delivery.agentStatus'),'failed');
