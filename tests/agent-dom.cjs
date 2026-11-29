@@ -27,6 +27,7 @@ const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].ma
 vm.runInContext(scripts,context);
 const run=code=>vm.runInContext(code,context);
 const doc=window.document;
+const J=v=>JSON.parse(JSON.stringify(v));
 const msg=()=>doc.getElementById('d-agent-msg').textContent;
 const confirmBox=()=>doc.getElementById('d-agent-confirm');
 
@@ -165,6 +166,20 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   assert.match(dry().delivery.evidence.find(e=>e.type==='pr').text,/dry run \(no AI\)/);
   assert.equal(dry().delivery.reviewStatus,'pending');
 
+  // A new run clears the previous run's PR, branch and commit.
+  run(`openModal('${id}')`);
+  assert.equal(run(`tasks.find(t=>t.id==='${id}').delivery.prUrl`),'https://github.com/akidwai/target-repo/pull/12');
+  runReply={status:202,body:{runKey:'eeeeeeee99998888',repo:'akidwai/target-repo',baseBranch:'main',branch:'hfh-agent/eeeeeeee99998888',mode:'claude',startedAt:new Date().toISOString()}};
+  run(`(()=>{const t=tasks.find(t=>t.id==='${id}');t.status='testing';t.delivery.reviewStatus='draft';t.delivery.approval=null;})(); openModal('${id}'); startAgentRun();`);
+  await run('confirmAgentRun()');
+  const again=J(run(`tasks.find(t=>t.id==='${id}').delivery`));
+  assert.equal(again.prUrl,'');
+  assert.equal(again.commit,'');
+  assert.equal(again.branch,'hfh-agent/eeeeeeee99998888');
+  assert.equal(again.agentRun.key,'eeeeeeee99998888');
+  assert.ok(again.evidence.some(e=>e.id==='agent-pr-abcdef0123456789'),'earlier evidence is kept as history');
+  run('closeModal()');
+
   // Bad passphrase is forgotten so the user is asked again.
   runReply={status:401,body:{error:'Incorrect agent run passphrase.'}};
   run(`openModal(); document.getElementById('f-title').value='Second'; document.getElementById('d-repo').value='https://github.com/akidwai/target-repo'; document.getElementById('d-reviewer').value=members[0].id; document.getElementById('d-criteria').value='c';`);
@@ -175,5 +190,5 @@ const confirmBox=()=>doc.getElementById('d-agent-confirm');
   assert.match(msg(),/passphrase was not accepted/);
   assert.equal(run("tasks.find(t=>t.title==='Second').delivery.agentRun"),null);
 
-  console.log('Passed: run guard rails, dispatch payload, queued/running/completed transitions, PR + summary evidence, review inbox handoff, open-modal refresh, escaping, idempotent polling, timeout and no-change paths, and dry runs, and passphrase reset, all without browser pop-ups.');
+  console.log('Passed: run guard rails, dispatch payload, queued/running/completed transitions, PR + summary evidence, review inbox handoff, open-modal refresh, escaping, idempotent polling, timeout and no-change paths, and dry runs, clearing stale links on a new run, and passphrase reset, all without browser pop-ups.');
 })().catch(e=>{console.error(e);process.exit(1);});

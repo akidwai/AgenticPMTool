@@ -41,7 +41,7 @@ In a work item: set the **Repository URL**, a **Human reviewer** and **Acceptanc
 
 - **PR ready:** draft PR + summary added as evidence; item moves to Testing and lands in the reviewer's inbox as an implementation review.
 - **Needs human:** Claude made no changes (usually an unclear or blocked brief). Reviewer gets a question pointing at the run log.
-- **Failed:** workflow failed, or GitHub never started it within 15 minutes. Reviewer gets a question with the run log link.
+- **Failed:** workflow failed, or GitHub never started it within 15 minutes. Reviewer gets a question with the run log link. The run's **Annotations** show Claude's own error message (for example `401 Invalid bearer token` for a badly pasted plan token, or `Credit balance is too low` for an API key without credit).
 
 Approving still requires the reviewer to sign off; merging the PR is done in GitHub.
 
