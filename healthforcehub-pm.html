@@ -1250,7 +1250,7 @@ function cardHTML(t,sps){
         ${t.delivery?.reviewStatus==='pending'?'<span class="delivery-chip">Needs review</span>':''}
         ${t.delivery?.ticketId?`<span class="delivery-chip" title="Created from a support ticket">Ticket</span>`:''}
         ${t.delivery?.route==='agent'&&!t.delivery?.agentRun?`<span class="delivery-chip" title="Routed to the Dev Agent; open it and click Run Agent">Agent queue</span>`:''}
-        ${t.delivery?.agentRun?`<span class="delivery-chip" title="Claude Code agent run">${t.delivery.agentRun.mode==='dry_run'?'Dry run':'Agent'}: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
+        ${t.delivery?.agentRun?`<span class="delivery-chip" title="${safe(agentFailureText(t.delivery.agentRun)||'Claude Code agent run')}">${t.delivery.agentRun.mode==='dry_run'?'Dry run':'Agent'}: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
         <span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span>
         ${t.storyPoints?`<span class="sp-badge">${t.storyPoints}sp</span>`:''}
         ${blocked?`<span class="blocked-badge">🚫 Blocked</span>`:''}
@@ -1258,6 +1258,7 @@ function cardHTML(t,sps){
         ${blocksCount?`<span class="dep-badge">Blocks ${blocksCount}</span>`:''}
         ${t.comments?.length?`<span class="card-key" title="Comments">${t.comments.length} comments</span>`:''}
       </div>
+      ${(()=>{const why=agentFailureText(t.delivery?.agentRun);return t.delivery?.agentRun?.status==='failed'&&why?`<div class="card-fail" style="margin-top:6px;font-size:.72rem;line-height:1.35;color:var(--red)">${safe(why.length>110?why.slice(0,107)+'...':why)}</div>`:'';})()}
       <div class="card-footer"><span class="card-due" title="${sp?safe(sp.label):'No sprint'}">${safe(t.due||sp?.label||'No due date')}</span><span class="card-owner" title="${safe(t.assignee||'Unassigned')}">${avi(t.assignee||'',20)}<span class="card-owner-name">${safe(t.assignee||'Unassigned')}</span></span></div>
     </div>
   </div>`;
@@ -2565,7 +2566,7 @@ function openTicketSettings(){
   <h4>Signals</h4><p class="delivery-muted">Positive points make a ticket more suitable for the Dev Agent; negative points less. Keyword lists are comma separated.</p>
   ${s.rules.map((r,i)=>`<div class="tks-rule"><label class="delivery-check"><input type="checkbox" id="tks-on-${i}"${r.on===false?'':' checked'}>${safe(r.label)}</label><input type="number" id="tks-pts-${i}" value="${safe(r.points)}" aria-label="Points for ${safe(r.label)}">${r.keywords?`<input type="text" id="tks-kw-${i}" value="${safe(r.keywords.join(', '))}" aria-label="Keywords for ${safe(r.label)}">`:''}</div>`).join('')}
   <h4>Always a Human Developer</h4><p class="delivery-muted">A ticket that mentions any of these can never be assigned to the Dev Agent.</p>
-  ${s.blockers.map((b,i)=>`<div class="tks-rule"><label class="delivery-check"><input type="checkbox" id="tks-bon-${i}"${b.on===false?'':' checked'}>${safe(b.label)}</label><input type="text" id="tks-bkw-${i}" value="${safe(b.keywords.join(', '))}" aria-label="Keywords for ${safe(b.label)}"></div>`).join('')}
+  ${s.blockers.map((b,i)=>`<div class="tks-rule tks-block"><label class="delivery-check"><input type="checkbox" id="tks-bon-${i}"${b.on===false?'':' checked'}>${safe(b.label)}</label><input type="text" id="tks-bkw-${i}" value="${safe(b.keywords.join(', '))}" aria-label="Keywords for ${safe(b.label)}"></div>`).join('')}
   <p class="ticket-msg" id="tks-error" role="alert"></p>`;
   document.getElementById('ticket-settings-overlay').classList.add('open');
 }
@@ -2582,7 +2583,7 @@ function saveTicketSettingsForm(){const s=readTicketSettingsForm();if(typeof s==
 function resetTicketSettings(){ticketSettings=defaultTicketSettings();openTicketSettings();}
 function installTicketsUI(){
   const css=document.createElement('style');
-  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
+  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}.tks-rule input[type=number],.tks-rule input[type=text]{width:100%;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;color:var(--text);font-family:inherit;font-size:.85rem;outline:none}.tks-rule input[type=number]:focus,.tks-rule input[type=text]:focus{border-color:var(--accent)}.tks-rule.tks-block input[type=text]{grid-column:2/-1}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.tks-rule.tks-block input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
   document.head.appendChild(css);
   const tab=document.createElement('div');tab.className='tab';tab.innerHTML='Support Tickets <span id="ticket-count"></span>';tab.onclick=()=>switchTab('tickets');document.querySelector('.tabs').appendChild(tab);
   const view=document.createElement('div');view.id='tickets-view';view.className='delivery-view';document.getElementById('reviews-view').after(view);
@@ -2608,9 +2609,16 @@ const AGENT_STATUS_LABEL={queued:'Queued',running:'Running',completed:'PR ready'
 let agentPollBusy=false;
 function githubRepo(url){const m=String(url||'').trim().match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:[\/?#].*)?$/);return m&&m[2]!=='.'&&m[2]!=='..'?m[1]+'/'+m[2]:'';}
 function agentRunActive(r){return !!r&&!AGENT_TERMINAL.includes(r.status);}
+// Why a run failed, in one line: the failed step and Claude's or GitHub's own error message.
+function agentFailureText(r){
+  if(!r||r.status!=='failed')return r?.error||'';
+  const f=r.failure||{};
+  const text=[f.step?`Failed at "${f.step}"`:'',f.message||''].filter(Boolean).join(': ');
+  return text||r.error||'';
+}
 function agentRunLinks(r){
   const links=[['Run log',r.runUrl],['Pull request',r.prUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
-  return `${r.mode==='dry_run'?'Dry run':'Agent run'}: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${r.error?' | '+safe(r.error):''}`;
+  return `${r.mode==='dry_run'?'Dry run':'Agent run'}: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${agentFailureText(r)?' | <span style="color:var(--red)">'+safe(agentFailureText(r))+'</span>':''}`;
 }
 function renderAgentRunPanel(task){
   const el=document.getElementById('d-agent-run'),btn=document.getElementById('d-run-agent');if(!el||!btn)return;
@@ -2690,7 +2698,8 @@ function updateAgentRun(t,s,now){
   if(/^The agent (run failed|finished without changing any files)/.test(d.reviewQuestion||''))d.agentQuestion=true;
   let status=s.boardStatus||'queued';
   if(!s.found&&now-Date.parse(r.startedAt)>AGENT_START_TIMEOUT_MS){status='failed';r.error='GitHub did not start the workflow. Check the repository Actions tab and workflow setup.';}
-  r.status=status;r.conclusion=s.conclusion||null;r.runUrl=s.runUrl||r.runUrl;r.checkedAt=new Date(now).toISOString();
+  r.status=status;r.conclusion=s.conclusion||null;
+  if(s.failure&&(s.failure.step||s.failure.message))r.failure={step:String(s.failure.step||'').slice(0,120),message:String(s.failure.message||'').slice(0,300)};r.runUrl=s.runUrl||r.runUrl;r.checkedAt=new Date(now).toISOString();
   d.agentStatus=status;
   const note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:r.checkedAt,author:'Claude Code agent'});};
   if(s.pr){
@@ -2707,7 +2716,7 @@ function updateAgentRun(t,s,now){
     else{
       d.reviewKind='question';d.agentQuestion=true;
       d.reviewQuestion=status==='failed'
-        ?`The agent run failed${s.pr?' after opening a partial pull request':''}. Check the run log, then retry, adjust the brief, or take over manually.`
+        ?`The agent run failed${s.pr?' after opening a partial pull request':''}.${agentFailureText(r)?' Reason: '+agentFailureText(r).replace(/[.\s]+$/,'')+'.':''} Check the run log, then retry, adjust the brief, or take over manually.`
         :'The agent finished without changing any files. Its explanation is in the run log summary. Clarify the brief or take over manually.';
     }
   }

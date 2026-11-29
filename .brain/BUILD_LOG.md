@@ -225,3 +225,9 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
 - Board: starting a new agent run clears the previous run's PR link and commit and sets the new branch, so cards never show a stale PR. Earlier evidence stays as history.
 - Evidence section copy now says agent runs fill links in automatically; manual entry is for work done outside the board.
 - Test: tests/agent-dom.cjs covers clearing stale links on a second run.
+
+## Failure reason on the card, scoring window styling (2026-11-29)
+- `/api/agent-status` returns `failure: {step, message}` for failed runs: the failed step from the run's jobs, and the last meaningful `##[error]` line from that job's log (e.g. the "Report Claude error" step). Uses the token's existing Actions read access; if logs can't be read it still returns the step, and never fails the status call. Cancelled and timed-out runs get a plain message.
+- Board stores it as `delivery.agentRun.failure`; `agentFailureText()` shows it in red on the Kanban card (truncated), in the run panel and Review Inbox, in the card chip tooltip, and in the reviewer's question.
+- Ticket Scoring window: number and keyword boxes now use the dark theme; always-human keyword boxes line up with the signal keyword column instead of an 80px column.
+- Tests: agent-api covers log parsing, failure details, unreadable logs and no extra calls on success; agent-dom covers the reason text, escaping and the review question.

@@ -4,6 +4,38 @@
 const L = require('./_lib');
 
 const MAX_SUMMARY = 8000;
+const MAX_REASON = 300;
+
+// Lines GitHub writes for every failed step; they say nothing about why.
+const GENERIC_ERROR = /^(Process completed with exit code \d+\.?|The operation was canceled\.?)$/i;
+
+// Pulls the last meaningful "##[error]" line out of a job log, e.g. the
+// "Report Claude error" step's message. Secrets are already masked by GitHub.
+function errorFromLog(text) {
+  const lines = String(text || '').split(/\r?\n/)
+    .map(l => { const m = l.match(/##\[error\](.*)$/); return m ? m[1].replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : ''; })
+    .filter(l => l && !GENERIC_ERROR.test(l));
+  return lines.length ? lines[lines.length - 1].slice(0, MAX_REASON) : '';
+}
+
+// Why a finished run failed: the failed step and, if the token can read logs, the error message.
+// Never throws; a missing detail just leaves that field empty.
+async function failureDetails(cfg, repo, run, fetchImpl) {
+  const out = { step: '', message: '' };
+  if (run.conclusion === 'cancelled') out.message = 'The run was cancelled.';
+  if (run.conclusion === 'timed_out') out.message = 'The run hit its time limit.';
+  if (!run.id) return out;
+  try {
+    const jobs = await L.gh(cfg, `/repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=20`, {}, fetchImpl);
+    const list = jobs.ok ? (jobs.data?.jobs || []) : [];
+    const job = list.find(j => j.conclusion === 'failure') || list.find(j => j.conclusion && j.conclusion !== 'success');
+    if (!job) return out;
+    out.step = String((job.steps || []).find(s => s.conclusion === 'failure')?.name || '').slice(0, 120);
+    const logs = await L.gh(cfg, `/repos/${repo.full}/actions/jobs/${job.id}/logs`, {}, fetchImpl);
+    if (logs.ok) out.message = errorFromLog(typeof logs.data === 'string' ? logs.data : typeof logs.data?.message === 'string' ? logs.data.message : '') || out.message;
+  } catch { /* keep what we have */ }
+  return out;
+}
 
 function create(env = process.env, fetchImpl = fetch) {
   return async function handler(req, res) {
@@ -42,12 +74,16 @@ function create(env = process.env, fetchImpl = fetch) {
       }
     }
 
+    const boardStatus = L.boardStatus(run, pr);
+    const failure = boardStatus === 'failed' ? await failureDetails(cfg, repo, run, fetchImpl) : null;
+
     return L.send(res, 200, {
       found: !!run,
       status: run ? run.status : 'pending',
       conclusion: run ? run.conclusion : null,
       runUrl: run ? run.html_url : null,
-      boardStatus: L.boardStatus(run, pr),
+      boardStatus,
+      failure,
       pr
     });
   };
@@ -55,3 +91,4 @@ function create(env = process.env, fetchImpl = fetch) {
 
 module.exports = create();
 module.exports.create = create;
+module.exports.errorFromLog = errorFromLog;

@@ -122,5 +122,27 @@ async function call(handler, req) { const res = mockRes(); await handler(req, re
   res = await call(statusApi.create(env, mockFetch({ [runsPath]: [200, run('completed', 'failure')], [pullsPath]: [200, []] })), req(q));
   assert.equal(res.json().boardStatus, 'failed');
 
-  console.log('Passed: repo parsing, input validation, passphrase + allowlist gates, workflow dispatch payload, dry-run mode, default-branch lookup, GitHub error reporting, and run/PR status mapping.');
+  // Failure reason: failed step plus the last meaningful ##[error] line from the job log.
+  assert.equal(statusApi.errorFromLog('2026-11-29T10:00:00Z ##[error]Claude error: 401 Invalid bearer token\n2026-11-29T10:00:01Z ##[error]Process completed with exit code 1.'), 'Claude error: 401 Invalid bearer token');
+  assert.equal(statusApi.errorFromLog('just output'), '');
+  const failedRun = { workflow_runs: [{ id: 99, display_title: `HFH agent ${key}`, status: 'completed', conclusion: 'failure', html_url: 'https://github.com/akidwai/target-repo/actions/runs/99' }] };
+  const jobsPath = 'GET /repos/akidwai/target-repo/actions/runs/99/jobs';
+  const logsPath = 'GET /repos/akidwai/target-repo/actions/jobs/5/logs';
+  const jobs = [200, { jobs: [{ id: 5, conclusion: 'failure', steps: [{ name: 'Validate inputs', conclusion: 'success' }, { name: 'Run Claude Code', conclusion: 'failure' }] }] }];
+  const logText = 'line\n2026-11-29T10:00:00Z ##[error]You have reached your usage limit\n2026-11-29T10:00:01Z ##[error]Process completed with exit code 1.';
+  f = mockFetch({ [runsPath]: [200, failedRun], [pullsPath]: [200, []], [jobsPath]: jobs, [logsPath]: [200, logText] });
+  res = await call(statusApi.create(env, f), req(q));
+  assert.deepEqual(res.json().failure, { step: 'Run Claude Code', message: 'You have reached your usage limit' });
+  // Logs unreadable (token without permission): still reports the step, never an error response.
+  f = mockFetch({ [runsPath]: [200, failedRun], [pullsPath]: [200, []], [jobsPath]: jobs, [logsPath]: [403, { message: 'Resource not accessible' }] });
+  res = await call(statusApi.create(env, f), req(q));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().failure, { step: 'Run Claude Code', message: '' });
+  // Successful runs never fetch jobs.
+  f = mockFetch({ [runsPath]: [200, run('completed', 'success')], [pullsPath]: [200, []] });
+  res = await call(statusApi.create(env, f), req(q));
+  assert.equal(res.json().failure, null);
+  assert.ok(!f.calls.some(c => /\/jobs/.test(c.url)));
+
+  console.log('Passed: repo parsing, input validation, passphrase + allowlist gates, workflow dispatch payload, dry-run mode, default-branch lookup, GitHub error reporting, run/PR status mapping, and failure reasons from the job log.');
 })().catch(e => { console.error(e); process.exit(1); });
