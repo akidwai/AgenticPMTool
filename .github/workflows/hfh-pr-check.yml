@@ -1,0 +1,261 @@
+# HealthForceHub PM — requirements check for pull requests
+#
+# Copy this file to .github/workflows/hfh-pr-check.yml in every repository whose pull
+# requests should be checked against their board task before merging.
+#
+# Repository setup (Settings > Secrets and variables > Actions):
+#   Secrets:   HFH_REVIEW_KEY           - the same value as PR_REVIEW_KEY in the board's Vercel settings
+#              CLAUDE_CODE_OAUTH_TOKEN  - your Claude plan token (or ANTHROPIC_API_KEY)
+#   Variables: HFH_BOARD_URL            - optional; defaults to https://agentic-pm-tool.vercel.app
+# Then: Settings > Branches > add a rule for main: "Require status checks to pass before
+# merging" and pick "HFH requirements check". Public repositories can do this on the free plan.
+#
+# How a pull request is linked to its task: branch "hfh/<KEY>-..." (the board's Copy branch
+# name button), or "[KEY]" in the pull request title. KEY is the 7-character key on the card.
+#
+# What it checks:
+#   1. The pull request is linked to a board task that has acceptance criteria.
+#   2. The task's verification commands pass (run in a job with read-only access and no secrets).
+#   3. Claude Code reviews the change against every acceptance criterion and flags risks.
+# The check fails if anything is missing, failing, not met or unclear. Fix it and push again.
+# Pull requests from forks are not checked automatically (they never receive your secrets).
+
+name: HFH PR check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hfh-pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  HFH_BOARD_URL: ${{ vars.HFH_BOARD_URL || 'https://agentic-pm-tool.vercel.app' }}
+
+jobs:
+  brief:
+    name: Find the board task
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.brief.outputs.ok }}
+      message: ${{ steps.brief.outputs.message }}
+      has_commands: ${{ steps.brief.outputs.has_commands }}
+      brief_b64: ${{ steps.brief.outputs.brief_b64 }}
+    steps:
+      - name: Read the task from the board
+        id: brief
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          REPO: ${{ github.repository }}
+          REVIEW_KEY: ${{ secrets.HFH_REVIEW_KEY }}
+        run: |
+          set -uo pipefail
+          fail() { echo "ok=false" >> "$GITHUB_OUTPUT"; echo "message=$1" >> "$GITHUB_OUTPUT"; echo "::warning::$1"; exit 0; }
+          query=""
+          if [[ "$HEAD_REF" =~ ^hfh/([A-Za-z0-9]{7})(-|$) ]]; then query="key=${BASH_REMATCH[1]^^}"
+          elif [[ "$HEAD_REF" =~ ^hfh-agent/([a-z0-9]{8,40})$ ]]; then query="run=${BASH_REMATCH[1]}"
+          elif [[ "$PR_TITLE" =~ \[([A-Za-z0-9]{7})\] ]]; then query="key=${BASH_REMATCH[1]^^}"
+          else fail "This pull request isn't linked to a board task. Name the branch hfh/<KEY>-short-title (use Copy branch name on the task) or put [KEY] in the title, using the 7-character key on the task card."; fi
+          [ -n "$REVIEW_KEY" ] || fail "The HFH_REVIEW_KEY secret isn't set in this repository."
+          code=$(curl -sS -o brief.json -w '%{http_code}' -H "x-review-key: $REVIEW_KEY" "$HFH_BOARD_URL/api/pr-brief?repo=$REPO&$query" || echo 000)
+          if [ "$code" != "200" ]; then fail "The board couldn't provide the task (HTTP $code): $(jq -r '.error // empty' brief.json 2>/dev/null | head -c 300)"; fi
+          [ "$(jq -r '.repoMatches' brief.json)" = "true" ] || fail "Task $(jq -r .key brief.json) belongs to $(jq -r .taskRepo brief.json), not $REPO."
+          [ -n "$(jq -r '.criteria | gsub("\\s";"")' brief.json)" ] || fail "Task $(jq -r .key brief.json) has no acceptance criteria. Add them on the board, then push again or re-run this check."
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo "message=" >> "$GITHUB_OUTPUT"
+          echo "has_commands=$([ -n "$(jq -r '.commands | gsub("\\s";"")' brief.json)" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "brief_b64=$(base64 -w0 brief.json)" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Run verification commands
+    needs: brief
+    if: needs.brief.outputs.ok == 'true' && needs.brief.outputs.has_commands == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      exit_code: ${{ steps.run.outputs.exit_code }}
+      log_b64: ${{ steps.run.outputs.log_b64 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the task's verification commands
+        id: run
+        env:
+          BRIEF_B64: ${{ needs.brief.outputs.brief_b64 }}
+        run: |
+          echo "$BRIEF_B64" | base64 -d | jq -r '.commands' > /tmp/hfh-commands.sh
+          echo "Running:"; cat /tmp/hfh-commands.sh
+          set +e
+          bash -eo pipefail /tmp/hfh-commands.sh > /tmp/hfh-tests.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/hfh-tests.log
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "log_b64=$(tail -c 3000 /tmp/hfh-tests.log | base64 -w0)" >> "$GITHUB_OUTPUT"
+
+  review:
+    name: HFH requirements check
+    needs: [brief, tests]
+    if: always() && needs.brief.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.brief.outputs.ok == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the review material
+        if: needs.brief.outputs.ok == 'true'
+        env:
+          BRIEF_B64: ${{ needs.brief.outputs.brief_b64 }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          mkdir -p .hfh-review
+          echo "$BRIEF_B64" | base64 -d > .hfh-review/brief.json
+          git diff --stat "origin/$BASE_REF...HEAD" > .hfh-review/diffstat.txt
+          git diff "origin/$BASE_REF...HEAD" > .hfh-review/diff.patch
+          jq -r '"# Task \(.key): \(.title)\n\n## Objective\n\(.objective)\n\n## Description\n\(.description)\n\n## Acceptance criteria\n\(.criteria)\n\n## Files\n\(.files)\n\n## Constraints\n\(.constraints)\n"' .hfh-review/brief.json > .hfh-review/brief.md
+
+      - name: Claude reviews the change against the acceptance criteria
+        id: claude
+        if: needs.brief.outputs.ok == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            You are the requirements reviewer for one pull request on the HealthForceHub PM board.
+            Do not change any code. Read, then write one result file.
+
+            Inputs in this working tree:
+            - .hfh-review/brief.md: the board task (objective, acceptance criteria, files, constraints)
+            - .hfh-review/diffstat.txt and .hfh-review/diff.patch: the change in this pull request
+            - The repository itself, to read surrounding code and tests
+
+            For EVERY acceptance criterion (one per line or bullet in the brief), decide:
+            - "met": the change clearly satisfies it; cite the file and what does it
+            - "not_met": the change does not satisfy it, or contradicts it
+            - "unclear": you cannot tell from the code and tests; say what would settle it
+            Be strict: a criterion is only "met" if you can point to the code (and ideally a test) that satisfies it.
+
+            Also list risks, each with a severity of "high", "medium" or "low":
+            secrets or credentials in the change, patient or personal data in code or fixtures,
+            security problems, missing or weakened tests, changes outside the task's scope,
+            and anything that breaks the task's constraints.
+
+            Write .hfh-review/result.json exactly in this shape and nothing else:
+            {"criteria":[{"criterion":"...","status":"met|not_met|unclear","evidence":"..."}],
+             "risks":[{"severity":"high|medium|low","detail":"..."}],
+             "summary":"two or three sentences for the reviewer"}
+          claude_args: >-
+            --max-turns 40
+            --allowedTools "Read,Glob,Grep,LS,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --disallowedTools "Edit,MultiEdit,Bash(git push:*),Bash(git commit:*),Bash(gh:*)"
+
+      - name: Report Claude error
+        if: steps.claude.outcome == 'failure' && steps.claude.outputs.execution_file != ''
+        env:
+          EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          msg=$(jq -r '[.[] | select(.type=="result")] | last | .result // empty' "$EXEC_FILE" 2>/dev/null | head -c 300 | tr '\n' ' ')
+          if [ -n "$msg" ]; then echo "::error title=Claude error::$msg"; fi
+
+      - name: Decide and post the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          LINK_OK: ${{ needs.brief.outputs.ok }}
+          LINK_MESSAGE: ${{ needs.brief.outputs.message }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+          TESTS_EXIT: ${{ needs.tests.outputs.exit_code }}
+          TESTS_LOG_B64: ${{ needs.tests.outputs.log_b64 }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, base64, pathlib
+          env = os.environ.get
+          lines, failed = [], False
+          def add(s=''): lines.append(s)
+          add('<!-- hfh-pr-check -->')
+          sha = env('SHA', '')[:7]
+          if env('LINK_OK') != 'true':
+              failed = True
+              add('## HFH requirements check: ❌ Not linked to a ready task')
+              add(); add(env('LINK_MESSAGE') or 'The board task could not be read.')
+          else:
+              brief = json.loads(pathlib.Path('.hfh-review/brief.json').read_text())
+              add(f"Task **{brief['key']}**: {brief['title']}" + (f" · Reviewer: {brief['reviewer']}" if brief.get('reviewer') else ''))
+              add()
+              # Tests
+              tr = env('TESTS_RESULT')
+              if tr == 'skipped':
+                  add('**Verification commands:** none on the task. ⚠️ Add them on the board (for example `npm test`) so every pull request runs them.')
+              elif tr == 'success' and env('TESTS_EXIT') == '0':
+                  add('**Verification commands:** ✅ passed')
+              else:
+                  failed = True
+                  add(f"**Verification commands:** ❌ failed (exit code {env('TESTS_EXIT') or 'unknown'})")
+                  log = base64.b64decode(env('TESTS_LOG_B64') or '').decode('utf-8', 'replace').strip()
+                  if log:
+                      add('<details><summary>Last lines of the output</summary>'); add(); add('```'); add(log[-2500:]); add('```'); add('</details>')
+              add()
+              # Claude review
+              result = None
+              p = pathlib.Path('.hfh-review/result.json')
+              if p.exists():
+                  try: result = json.loads(p.read_text())
+                  except Exception: result = None
+              if not result or not isinstance(result.get('criteria'), list) or not result['criteria']:
+                  failed = True
+                  add('**Requirements review:** ❌ the AI review did not complete' + (' (Claude step failed; see the run log)' if env('CLAUDE_OUTCOME') == 'failure' else '') + '. Re-run this check.')
+              else:
+                  icon = {'met': '✅', 'not_met': '❌', 'unclear': '❓'}
+                  add('| | Acceptance criterion | Evidence |'); add('|---|---|---|')
+                  for c in result['criteria']:
+                      st = str(c.get('status', 'unclear'))
+                      if st != 'met': failed = True
+                      cell = lambda v: str(v or '').replace('|', '\\|').replace('\n', ' ')[:400]
+                      add(f"| {icon.get(st, '❓')} | {cell(c.get('criterion'))} | {cell(c.get('evidence'))} |")
+                  risks = result.get('risks') or []
+                  if risks:
+                      add(); add('**Risks**')
+                      for r in risks:
+                          sev = str(r.get('severity', 'low')).lower()
+                          if sev == 'high': failed = True
+                          add(f"- **{sev}**: {str(r.get('detail', ''))[:400]}")
+                  if result.get('summary'):
+                      add(); add(f"**Summary:** {str(result['summary'])[:800]}")
+              add()
+              head = '## HFH requirements check: ' + ('❌ Changes needed' if failed else '✅ Ready for human review')
+              lines.insert(1, head)
+          add()
+          add(f"_Commit {sha} · [Run log]({env('RUN_URL')}) · Any criterion that is not met or unclear, failing tests, or a high risk fails this check. Fix it and push again._")
+          pathlib.Path('/tmp/hfh-comment.md').write_text('\n'.join(lines))
+          pathlib.Path('/tmp/hfh-failed').write_text('1' if failed else '0')
+          PY
+          cat /tmp/hfh-comment.md >> "$GITHUB_STEP_SUMMARY"
+          id=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" --jq '[.[] | select(.body | contains("<!-- hfh-pr-check -->"))] | last | .id // empty')
+          if [ -n "$id" ]; then gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@/tmp/hfh-comment.md > /dev/null
+          else gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@/tmp/hfh-comment.md > /dev/null; fi
+          if [ "$(cat /tmp/hfh-failed)" = "1" ]; then echo "::error title=HFH requirements check::Changes needed. See the pull request comment."; exit 1; fi
