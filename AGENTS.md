@@ -71,4 +71,14 @@ The project board now supports inline owner creation from the project modal: use
 - The API picks a GitHub token by repository owner: `GITHUB_TOKEN_<OWNER>` (for example `GITHUB_TOKEN_HEALTHFORCEHUB`), falling back to `GITHUB_TOKEN`. A fine-grained token only reaches one owner.
 - All keys and passphrases are compared with surrounding whitespace ignored.
 - The PR check's verification commands come from the repository variable `HFH_VERIFY_COMMANDS`. The task's commands are used only if the repository sets `HFH_USE_BOARD_COMMANDS=true` (AgenticPMTool does; private repositories shouldn't until sign-in).
+## Team sign-in (2026-11-30)
+- The hosted board requires sign-in with a 6-digit email code (Supabase Auth). The magic link in the same email also works.
+- Access is controlled by the `pm_team` table (email, name, role). It has no policies, so it's managed only in the Supabase SQL editor. The person's name from this list becomes their developer name on the board.
+- `team_sign_in_step1.sql` adds the team list and the `hfh_is_team()` / `hfh_team_member()` functions. It's safe to run and changes no existing rules.
+- `team_sign_in_step2_lock.sql` replaces every rule on every public table with "signed-in team members only". The public page key then gets nothing. Undo with `team_sign_in_rollback.sql`.
+- Until step 1 is applied, any signed-in person gets in, so the board can be deployed before the database change.
+- Sign out clears the browser's `emr-` data. Opening the file directly (no Supabase library) still works in local mode.
+- The ticket API writes with `SUPABASE_SERVICE_ROLE_KEY` (Vercel, server only) and needs `TICKET_INTAKE_KEY`.
+- Supabase Auth settings: Site URL and redirect URLs must include the production URL. The email templates (Magic link, Confirm signup) must show `{{ .Token }}`. The built-in email sender is limited to a few emails per hour; add custom SMTP for a larger team.
+- The demo (hfh-pm-demo.vercel.app) is unaffected; it never loads Supabase.
 

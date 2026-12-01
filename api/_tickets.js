@@ -2,9 +2,9 @@
 // The board scores and routes them; this side only validates, de-duplicates and stores.
 const crypto = require('node:crypto');
 
-// Public project URL and anon key (the same values the board page uses). Override in Vercel if needed.
+// The board's Supabase project. The API writes with a server-only key, because after team_sign_in.sql
+// the public page key can no longer read or change board data.
 const DEFAULT_SB_URL = 'https://kzyjrooaehubmkrfvpob.supabase.co';
-const DEFAULT_SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imt6eWpyb29hZWh1Ym1rcmZ2cG9iIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk0Nzg2MzUsImV4cCI6MjA5NTA1NDYzNX0.IqJTSaUWSfybX8kd2UbPYfXrJsbsN_I1YPm8EPyzywo';
 const PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
 const PRIORITY_ALIASES = { urgent: 'Critical', p0: 'Critical', p1: 'High', high: 'High', normal: 'Medium', p2: 'Medium', medium: 'Medium', low: 'Low', p3: 'Low', critical: 'Critical' };
 const MAX_BATCH = 50;
@@ -13,7 +13,9 @@ const CONTENT_FIELDS = ['title', 'description', 'steps', 'expected', 'actual', '
 function ticketConfig(env) {
   const key = String(env.TICKET_INTAKE_KEY || '').trim();
   if (!key) return { error: 'Ticket intake is not configured. Set TICKET_INTAKE_KEY in Vercel.' };
-  return { key, sbUrl: (env.SUPABASE_URL || DEFAULT_SB_URL).replace(/\/$/, ''), sbKey: env.SUPABASE_KEY || DEFAULT_SB_KEY };
+  const sbKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY || '').trim();
+  if (!sbKey) return { error: 'Ticket intake is not configured. Set SUPABASE_SERVICE_ROLE_KEY in Vercel.' };
+  return { key, sbUrl: (env.SUPABASE_URL || DEFAULT_SB_URL).replace(/\/$/, ''), sbKey };
 }
 
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -64,7 +66,8 @@ function mergeTicket(existing, incoming) {
 async function sbFetch(cfg, path, options = {}, fetchImpl = fetch) {
   const res = await fetchImpl(cfg.sbUrl + '/rest/v1/' + path, {
     ...options,
-    headers: { apikey: cfg.sbKey, Authorization: 'Bearer ' + cfg.sbKey, 'Content-Type': 'application/json', ...(options.headers || {}) }
+    // Newer Supabase secret keys (sb_secret_...) go only in the apikey header; legacy JWT keys also as a bearer token.
+    headers: { apikey: cfg.sbKey, ...(/^eyJ/.test(cfg.sbKey) ? { Authorization: 'Bearer ' + cfg.sbKey } : {}), 'Content-Type': 'application/json', ...(options.headers || {}) }
   });
   const text = await res.text();
   let data = null; if (text) { try { data = JSON.parse(text); } catch { data = { message: text }; } }
@@ -81,4 +84,4 @@ function publicView(t, task) {
   };
 }
 
-module.exports = { MAX_BATCH, DEFAULT_SB_URL, DEFAULT_SB_KEY, ticketConfig, normalizeTicket, mergeTicket, sbFetch, publicView };
+module.exports = { MAX_BATCH, DEFAULT_SB_URL, ticketConfig, normalizeTicket, mergeTicket, sbFetch, publicView };

@@ -29,10 +29,12 @@ const get = (path, headers = {}) => ({ method: 'GET', url: path, headers });
   assert.equal(P.branchFor('6A4HT8N', 'Typo on the intake form: "Sumbit"!'), 'hfh/6A4HT8N-typo-on-the-intake-form-sumbit');
 
   // pr-brief
-  const env = { PR_REVIEW_KEY: 'review-secret', SUPABASE_URL: 'https://sb.test', SUPABASE_KEY: 'k' };
+  const env = { PR_REVIEW_KEY: 'review-secret', SUPABASE_URL: 'https://sb.test', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_k' };
   const H = { 'x-review-key': 'review-secret' };
   assert.equal((await call(brief.create({}, mockFetch({})), get('/api/pr-brief?repo=a/b&key=6A4HT8N', H))).statusCode, 503);
   assert.equal((await call(brief.create(env, mockFetch({})), get('/api/pr-brief?repo=a/b&key=6A4HT8N', { 'x-review-key': 'nope' }))).statusCode, 401);
+  const noDb = await call(brief.create({ PR_REVIEW_KEY: 'review-secret' }, mockFetch({})), get('/api/pr-brief?repo=a/b&key=6A4HT8N', H));
+  assert.equal(noDb.statusCode, 503); assert.match(noDb.json().error, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.equal((await call(brief.create(env, mockFetch({})), get('/api/pr-brief?repo=a/b&key=bad!', H))).statusCode, 400);
   const task = { id: 'mx9q2w6a4ht8n', title: 'Fix typo', description: 'd', status: 'inprogress', assignee: 'Alex Chen',
     delivery: { objective: 'o', criteria: 'Button says Submit', files: 'intake.html', constraints: 'c', commands: 'npm test', repoUrl: 'https://github.com/akidwai/AgenticPMTool', reviewer: 'm1' } };

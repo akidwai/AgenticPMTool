@@ -879,13 +879,104 @@ function loadLocal(){
   tasks=tasks.map(normalizeTask);
   if(!events.length)recordEvent('system','board','created',null,{mode:'local'},{source:'bootstrap'});
 }
+
+/* -- TEAM SIGN-IN (Supabase Auth, email code or link) --
+   The shared board needs a signed-in team member. Database rules (team_sign_in.sql) only let
+   people on the pm_team list read or change board data, so the public page key alone is not enough. */
+let authEmail='',authEntered=false;
+function authGate(){
+  let g=document.getElementById('auth-gate');
+  if(!g){
+    g=document.createElement('div');g.id='auth-gate';g.setAttribute('role','dialog');g.setAttribute('aria-modal','true');g.setAttribute('aria-labelledby','auth-title');
+    const css=document.createElement('style');
+    css.textContent=`#auth-gate{position:fixed;inset:0;z-index:5000;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:16px}
+#auth-gate .auth-card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,.4)}
+#auth-gate h2{margin:0 0 6px;font-size:1.3rem}#auth-gate p{color:var(--muted);margin:0 0 16px;font-size:.92rem;line-height:1.5}
+#auth-gate .auth-msg{display:none;margin:10px 0 0;font-size:.88rem}#auth-gate .auth-msg.err{color:var(--red)}#auth-gate .auth-msg.ok{color:var(--green)}
+#auth-gate .auth-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#auth-gate input{width:100%}
+#auth-gate .auth-code{letter-spacing:.35em;font-size:1.2rem;text-align:center}`;
+    document.head.appendChild(css);document.body.appendChild(g);
+  }
+  return g;
+}
+function authScreen(html){const g=authGate();g.style.display='flex';g.innerHTML=`<div class="auth-card"><div class="logo-icon" style="margin-bottom:14px">+</div>${html}<p class="auth-msg" id="auth-msg" role="alert"></p></div>`;const f=g.querySelector('input');if(f)f.focus();}
+function authMsg(text,kind='err'){const m=document.getElementById('auth-msg');if(!m)return;m.textContent=text||'';m.className='auth-msg '+kind;m.style.display=text?'block':'none';}
+function authError(err){
+  const t=String(err?.message||err||'');
+  if(/rate limit|too many|security purposes/i.test(t))return 'Too many sign-in emails were sent recently. Wait a few minutes, then try again.';
+  if(/expired|invalid/i.test(t))return 'That code is wrong or has expired. Check the latest email, or send a new code.';
+  return t||'Something went wrong. Try again.';
+}
+function showSignIn(){
+  authScreen(`<h2 id="auth-title">Sign in to HealthForceHub PM</h2><p>Enter your work email. We'll email you a 6-digit sign-in code.</p>
+    <form id="auth-form"><div class="form-group"><label for="auth-email">Work email</label><input id="auth-email" type="email" autocomplete="email" required value="${safe(authEmail)}"></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-send">Email me a code</button></div></form>`);
+  document.getElementById('auth-form').onsubmit=async e=>{
+    e.preventDefault();const email=document.getElementById('auth-email').value.trim().toLowerCase();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return authMsg('Enter a valid email address.');
+    const b=document.getElementById('auth-send');b.disabled=true;b.textContent='Sending...';
+    const {error}=await sb.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});
+    b.disabled=false;b.textContent='Email me a code';
+    if(error)return authMsg(authError(error));
+    authEmail=email;showCodeEntry();
+  };
+}
+function showCodeEntry(){
+  authScreen(`<h2 id="auth-title">Check your email</h2><p>We sent a sign-in code to <strong>${safe(authEmail)}</strong>. Enter it below, or click the link in the email on this device.</p>
+    <form id="auth-code-form"><div class="form-group"><label for="auth-code">Sign-in code</label><input id="auth-code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-verify">Sign in</button><button class="btn btn-secondary" type="button" id="auth-back">Use a different email</button></div></form>`);
+  document.getElementById('auth-back').onclick=showSignIn;
+  document.getElementById('auth-code-form').onsubmit=async e=>{
+    e.preventDefault();const token=document.getElementById('auth-code').value.replace(/\s/g,'');
+    if(!/^\d{6,10}$/.test(token))return authMsg('Enter the code from the email.');
+    const b=document.getElementById('auth-verify');b.disabled=true;b.textContent='Checking...';
+    const {data,error}=await sb.auth.verifyOtp({email:authEmail,token,type:'email'});
+    b.disabled=false;b.textContent='Sign in';
+    if(error)return authMsg(authError(error));
+    if(data?.session)enterBoard(data.session);
+  };
+}
+async function enterBoard(session){
+  if(authEntered)return;
+  const email=String(session?.user?.email||'').toLowerCase();
+  const {data,error}=await sb.rpc('hfh_team_member');
+  // Before team_sign_in.sql is applied the function does not exist yet; let signed-in people in.
+  const notMigrated=error&&(error.code==='PGRST202'||/hfh_team_member|function/i.test(error.message||''));
+  if(error&&!notMigrated){authScreen(`<h2 id="auth-title">Couldn't check your access</h2><p>${safe(error.message||'Try again in a moment.')}</p><div class="auth-actions"><button class="btn btn-primary" type="button" onclick="location.reload()">Try again</button><button class="btn btn-secondary" type="button" onclick="signOutBoard()">Sign out</button></div>`);return;}
+  if(!error&&!data){authScreen(`<h2 id="auth-title">You're not on the team list yet</h2><p>You signed in as <strong>${safe(email)}</strong>, but that email isn't on this board's team list. Ask the board owner to add you, then sign in again.</p><div class="auth-actions"><button class="btn btn-secondary" type="button" onclick="signOutBoard()">Sign out</button></div>`);return;}
+  authEntered=true;
+  const name=data?.name||'';
+  if(name){currentUser=name;localStorage.setItem('emr-user',currentUser);document.getElementById('current-user').textContent='Dev: '+currentUser;}
+  const g=document.getElementById('auth-gate');if(g)g.remove();
+  addSignOutButton(email);
+  loadData();
+}
+function addSignOutButton(email){
+  if(document.getElementById('sign-out-btn'))return;
+  const b=document.createElement('button');b.id='sign-out-btn';b.type='button';b.className='btn btn-secondary btn-sm';b.textContent='Sign out';b.title='Signed in as '+email;b.onclick=signOutBoard;
+  document.querySelector('.user-badge')?.after(b);
+}
+// Signing out also clears this browser's copy of the board, so a shared computer keeps nothing.
+async function signOutBoard(){
+  try{await sb?.auth.signOut();}catch{}
+  try{Object.keys(localStorage).filter(k=>k.startsWith('emr-')).forEach(k=>localStorage.removeItem(k));}catch{}
+  location.reload();
+}
+async function startAuth(){
+  sb=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+  authScreen('<h2 id="auth-title">HealthForceHub PM</h2><p>Checking your sign-in...</p>');
+  sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_IN'&&session)enterBoard(session);});
+  const {data}=await sb.auth.getSession();
+  if(data?.session)enterBoard(data.session);
+  else if(!authEntered)showSignIn();
+}
 /* -- LOAD DATA (Supabase) -- */
 async function loadData(){
   loadLocal();
   renderAll();
   setDbStatus('connecting','Connecting...');
   try{
-    sb=supabase.createClient(SB_URL,SB_KEY);
+    sb=sb||supabase.createClient(SB_URL,SB_KEY);
     await loadDeliveryCloud();
     await probeProjectModules();
     await loadTicketsCloud();
@@ -2851,7 +2942,7 @@ installTicketsUI();
 loadTicketsLocal();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
-  loadData();
+  startAuth();
 } else {
   loadLocal();
   setDbStatus('local','Local');

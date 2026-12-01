@@ -249,3 +249,11 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
 ## PR check results for private repositories (2026-12-03)
 - Fine-grained tokens can't get the Checks permission, so `/api/pr-check` couldn't read check runs on private repositories (vela-all). When check-runs is refused, it now reads the latest "HFH PR check" workflow run for the commit and its "HFH requirements check" job through Actions.
 - The Healthforcehub token (`GITHUB_TOKEN_HEALTHFORCEHUB`) has read-only Actions, Issues, Metadata and Pull requests on vela-all.
+## Team sign-in and locked database rules (2026-11-30)
+- The board now opens behind a sign-in screen: email → 6-digit code (or the email's link) → `hfh_team_member()` check → board loads. No board data is requested before sign-in. People not on `pm_team` see "You're not on the team list yet".
+- Their name comes from the team list. A Sign out button clears `emr-` keys from the browser.
+- SQL in two steps: `team_sign_in_step1.sql` (team list and functions, safe) and `team_sign_in_step2_lock.sql` (team-only rules on every public table). `team_sign_in_rollback.sql` reopens the tables if needed.
+- The ticket API now requires `SUPABASE_SERVICE_ROLE_KEY` and sends new-style secret keys only in the `apikey` header.
+- Tests: new `tests/auth-dom.cjs` (fake Supabase client); tickets-api covers the missing server key. All 8 suites pass.
+- Known follow-up: review approvals still trust the switchable developer name. A next step is to tie decisions to the signed-in identity.
+- (2026-12-03, rebased) `/api/pr-brief` now also requires `SUPABASE_SERVICE_ROLE_KEY`, because after the lock the page key can't read tasks. The `DEFAULT_SB_KEY` fallback is removed everywhere. All 10 test suites pass.

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const T = require('../api/_tickets');
 const api = require('../api/tickets');
 
-const env = { TICKET_INTAKE_KEY: 'intake-secret', SUPABASE_URL: 'https://sb.test', SUPABASE_KEY: 'anon' };
+const env = { TICKET_INTAKE_KEY: 'intake-secret', SUPABASE_URL: 'https://sb.test', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' };
 function mockRes() { return { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(b) { this.body = b; }, json() { return JSON.parse(this.body); } }; }
 async function call(h, req) { const r = mockRes(); await h(req, r); return r; }
 // A tiny in-memory pm_tickets/projects/tasks store behind the Supabase REST paths the API uses.
@@ -56,6 +56,10 @@ const get = (q, key = 'intake-secret') => ({ method: 'GET', url: '/api/tickets?'
   // Auth and config
   let s = store();
   assert.equal((await call(api.create({}, s.fetch), post({ title: 'x' }))).statusCode, 503);
+  // The intake key alone is not enough: the server-only database key must be set too.
+  const noDb = await call(api.create({ TICKET_INTAKE_KEY: 'intake-secret' }, s.fetch), post({ title: 'x' }));
+  assert.equal(noDb.statusCode, 503);
+  assert.match(noDb.json().error, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.equal((await call(api.create(env, s.fetch), post({ title: 'x' }, 'wrong'))).statusCode, 401);
   assert.equal((await call(api.create(env, s.fetch), { method: 'DELETE', headers: {} })).statusCode, 405);
   assert.equal(s.calls.length, 0, 'nothing reaches Supabase without a valid key');
@@ -72,7 +76,9 @@ const get = (q, key = 'intake-secret') => ({ method: 'GET', url: '/api/tickets?'
   assert.equal(s.db.pm_tickets.get(id).ticket.priority, 'Critical');
   assert.equal(s.db.pm_tickets.get(id).ticket.projectId, 'proj-2');
   assert.match(s.calls.find(c => c.opts.method === 'POST').url, /on_conflict=id/);
-  assert.equal(s.calls.find(c => c.opts.method === 'POST').opts.headers.apikey, 'anon');
+  const postHeaders = s.calls.find(c => c.opts.method === 'POST').opts.headers;
+  assert.equal(postHeaders.apikey, 'sb_secret_test');
+  assert.equal(postHeaders.Authorization, undefined, 'new-style secret keys are not sent as a bearer token');
   // Board routes it; the source re-sends: content updates, decision stays.
   s.db.pm_tickets.get(id).ticket = { ...s.db.pm_tickets.get(id).ticket, status: 'routed', score: { value: 85, recommendation: 'agent', blocked: [] }, routing: { decision: 'agent', recommended: 'agent', overridden: false, by: 'Asif', at: '2026-11-28T10:00:00Z', taskId: 'task-1' } };
   r = await call(api.create(env, s.fetch), post({ source: 'zendesk', externalId: '4821', title: 'Wrong time zone in Arizona' }));

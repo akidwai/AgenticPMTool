@@ -37,7 +37,8 @@ Set these in Vercel (Settings → Environment Variables), then redeploy:
 | Variable | Value |
 |---|---|
 | `TICKET_INTAKE_KEY` | A long random secret. Every caller sends it as the `x-intake-key` header. |
-| `SUPABASE_URL`, `SUPABASE_KEY` | Optional. Default to the board's own Supabase project and public key. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Required. The Supabase server key (secret or legacy service_role). After team sign-in, the public page key can't write tickets, so the API uses this. Never put it in the page or in Git. |
+| `SUPABASE_URL` | Optional. Defaults to the board's own Supabase project. |
 
 Requires `support_tickets.sql` applied in Supabase.
 
