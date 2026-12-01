@@ -81,4 +81,4 @@ function publicView(t, task) {
   };
 }
 
-module.exports = { MAX_BATCH, ticketConfig, normalizeTicket, mergeTicket, sbFetch, publicView };
+module.exports = { MAX_BATCH, DEFAULT_SB_URL, DEFAULT_SB_KEY, ticketConfig, normalizeTicket, mergeTicket, sbFetch, publicView };

@@ -56,3 +56,13 @@ Projects and import (2026-11-27): each project owns an editable module list (pro
 Agent execution (2026-11-26): "Run Agent on GitHub" starts Claude Code in GitHub Actions on the work item's repo via `api/agent-run.js`; the board polls `api/agent-status.js`, records the draft PR, summary and run log as evidence, and routes the item to the human review inbox. Setup: `agent-workflow/README.md`.
 
 The project board now supports inline owner creation from the project modal: users can create a new team member as an owner and assign them to a new or existing project in one flow. The shared browser-facing experience has been cleaned up for teammates: project workspace branding, storage status copy, page metadata, and favicon are in place. Local development uses `serve.py` for UTF-8/no-cache responses, and the public share link is GitHub Pages-backed. Critical path remains Booking Widget (HFH API credentials -> middleware server -> Stripe webhook -> Twilio SMS -> QA -> launch).
+
+## Pull request requirements check (2026-12-01)
+- `.github/workflows/hfh-pr-check.yml` (template in `agent-workflow/`) checks every pull request against its board task. It has three jobs:
+  1. `brief`: finds the task from the branch `hfh/<KEY>-...`, `hfh-agent/<run>` or `[KEY]` in the title, then calls `/api/pr-brief` with `x-review-key`.
+  2. `tests`: runs the task's verification commands with read-only access and no secrets.
+  3. `review`: the required status check **"HFH requirements check"**. Claude Code writes `.hfh-review/result.json`, and a script posts one comment marked `<!-- hfh-pr-check -->` and fails on any not met or unclear criterion, failing tests or a high risk.
+- `/api/pr-brief` (requires `PR_REVIEW_KEY`) reads the task from Supabase. `/api/pr-check` (read-only; repos from `AGENT_ALLOWED_REPOS` or `PR_CHECK_REPOS`) returns the pull request, its latest check run and the comment.
+- The board polls `/api/pr-check` every 60 seconds for tasks that have a repo and are in ready, inprogress or testing (up to 8 per cycle), and stores the result in `delivery.prCheck`.
+  - Evidence ids are `pr-<n>` and `pr-check-<sha12>-<conclusion>`.
+  - When the check passes, a review is requested. A new commit clears the approval. `validateWorkItem` blocks Done until the latest commit passes.

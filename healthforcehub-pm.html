@@ -1249,6 +1249,7 @@ function cardHTML(t,sps){
       <div class="card-meta">
         ${t.delivery?.reviewStatus==='pending'?'<span class="delivery-chip">Needs review</span>':''}
         ${t.delivery?.ticketId?`<span class="delivery-chip" title="Created from a support ticket">Ticket</span>`:''}
+        ${t.delivery?.prCheck&&!agentRunActive(t.delivery?.agentRun)?`<span class="delivery-chip" title="${safe('Pull request #'+t.delivery.prCheck.number+': '+prCheckLabel(t.delivery.prCheck))}">PR check: ${safe(prCheckLabel(t.delivery.prCheck))}</span>`:''}
         ${t.delivery?.route==='agent'&&!t.delivery?.agentRun?`<span class="delivery-chip" title="Routed to the Dev Agent; open it and click Run Agent">Agent queue</span>`:''}
         ${t.delivery?.agentRun?`<span class="delivery-chip" title="${safe(agentFailureText(t.delivery.agentRun)||'Claude Code agent run')}">${t.delivery.agentRun.mode==='dry_run'?'Dry run':'Agent'}: ${safe(AGENT_STATUS_LABEL[t.delivery.agentRun.status]||t.delivery.agentRun.status)}</span>`:''}
         <span class="tag prio-${t.priority.toLowerCase()}">${t.priority}</span>
@@ -1903,7 +1904,7 @@ function installDeliveryUI(){
     <div class="form-group"><label for="d-agent-status">Agent execution status</label><select id="d-agent-status"><option value="not_requested">Not requested</option><option value="queued">Queued</option><option value="running">Running</option><option value="needs_human">Needs human</option><option value="completed">Completed</option><option value="failed">Failed</option></select></div>
     <p class="delivery-muted">Assignee above is the accountable human owner. Agent status updates automatically for GitHub agent runs started from this board; otherwise record it here.</p></div></details>
     <details class="delivery-details"><summary>Agent brief</summary><div class="delivery-form">${deliveryField('Objective','d-objective')}${deliveryField('Acceptance criteria','d-criteria','textarea','placeholder="One verifiable criterion per line"')}${deliveryField('Relevant files','d-files')}${deliveryField('Constraints and context','d-constraints')}${deliveryField('Verification commands','d-commands')}<div class="form-group"><label for="d-base-branch">Agent base branch</label><input id="d-base-branch" type="text" placeholder="Repository default branch"></div><div class="delivery-actions"><button type="button" class="btn btn-secondary" onclick="copyAgentBrief()">Copy Agent Brief</button><button type="button" class="btn btn-primary" id="d-run-agent" onclick="startAgentRun()">Run Agent on GitHub</button></div><div id="d-agent-run" class="delivery-muted"></div><div id="d-agent-confirm" class="delivery-panel" style="display:none"></div><div id="d-agent-msg" role="status" class="delivery-muted" style="display:none"></div><textarea id="d-brief-output" readonly aria-label="Generated agent brief" style="display:none"></textarea></div></details>
-    <details class="delivery-details"><summary>GitHub and completion evidence</summary><div class="delivery-form">${deliveryField('Repository URL','d-repo','url')}${deliveryField('Branch','d-branch','text')}${deliveryField('Commit SHA','d-commit','text')}${deliveryField('Pull request URL','d-pr','url')}<p class="delivery-muted">Agent runs fill in the branch, commit and pull request automatically. For work done outside the board, add the links here yourself.</p><div id="d-evidence-list"></div><div class="form-row"><div class="form-group"><label for="d-evidence-type">Evidence type</label><select id="d-evidence-type"><option value="test">Test result</option><option value="screenshot">Screenshot link</option><option value="pr">Pull request</option><option value="note">Verification note</option></select></div>${deliveryField('Evidence description','d-evidence-text','text')}</div>${deliveryField('Evidence URL (optional)','d-evidence-url','url')}<button type="button" class="btn btn-secondary" onclick="addEvidence()">Add Evidence</button></div></details>
+    <details class="delivery-details"><summary>GitHub and completion evidence</summary><div class="delivery-form">${deliveryField('Repository URL','d-repo','url')}${deliveryField('Branch','d-branch','text')}${deliveryField('Commit SHA','d-commit','text')}${deliveryField('Pull request URL','d-pr','url')}<div class="delivery-actions" style="margin:4px 0 8px"><button type="button" class="btn btn-secondary btn-sm" onclick="copyBranchName()">Copy branch name</button><button type="button" class="btn btn-secondary btn-sm" onclick="checkPrNow()">Check pull request now</button></div><p class="delivery-muted" id="d-pr-check"></p><p class="delivery-muted">Agent runs fill in the branch, commit and pull request automatically. Developers: create your branch with <strong>Copy branch name</strong>, and the board finds your pull request and its requirements check by itself.</p><div id="d-evidence-list"></div><div class="form-row"><div class="form-group"><label for="d-evidence-type">Evidence type</label><select id="d-evidence-type"><option value="test">Test result</option><option value="screenshot">Screenshot link</option><option value="pr">Pull request</option><option value="note">Verification note</option></select></div>${deliveryField('Evidence description','d-evidence-text','text')}</div>${deliveryField('Evidence URL (optional)','d-evidence-url','url')}<button type="button" class="btn btn-secondary" onclick="addEvidence()">Add Evidence</button></div></details>
     <details class="delivery-details" open><summary>Human review</summary><div class="delivery-form"><div id="d-review-summary" class="delivery-muted"></div><div class="form-group"><label for="d-review-kind">Request type</label><select id="d-review-kind"><option value="implementation">Completed implementation</option><option value="plan">Proposed plan</option><option value="question">Question or decision</option></select></div>${deliveryField('Question or review context','d-question')}<button type="button" class="btn btn-secondary" onclick="submitWorkReview()">Save and Request Review</button></div></details>`;
   document.querySelector('#task-overlay .modal-body').appendChild(section);
   const links=document.createElement('p');links.id='d-github-links';links.className='delivery-muted';section.appendChild(links);
@@ -1924,7 +1925,7 @@ function fillDeliveryForm(task){
   document.getElementById('d-review-summary').textContent=`Review: ${d.reviewStatus}${d.approval?' | Signed off by '+d.approval.name:''}${d.reviewNotes?' | '+d.reviewNotes:''}`;
   document.getElementById('d-github-links').innerHTML=[['Repository',d.repoUrl],['Pull Request',d.prUrl]].filter(([,url])=>url&&httpUrl(url)).map(([label,url])=>`<a href="${safe(url)}" target="_blank" rel="noopener noreferrer">Open ${label}</a>`).join(' | ');
   document.getElementById('d-brief-output').style.display='none';
-  renderAgentRunPanel(task);hideAgentConfirm();agentMsg('');
+  renderAgentRunPanel(task);renderPrCheckPanel(task);hideAgentConfirm();agentMsg('');
   ['d-evidence-text','d-evidence-url'].forEach(id=>document.getElementById(id).value='');
   renderEvidence();
 }
@@ -1961,6 +1962,7 @@ function validateWorkItem(t){
     if(children.some(c=>c.status!=='done'))return 'Complete child work items before closing their parent.';
     if(isBlocked(t))return 'Resolve blockers before marking this item done.';
     if(!d.criteria.trim()||!d.evidence.length||d.reviewStatus!=='approved'||!d.approval)return 'Done requires acceptance criteria, completion evidence, and reviewer approval.';
+    if(prCheckBlocksDone(d.prCheck))return 'Done requires the pull request\'s requirements check to pass on its latest commit.';
   }
   return '';
 }
@@ -2728,7 +2730,92 @@ function refreshOpenAgentForm(t){
   for(const [id,key] of [['d-branch','branch'],['d-commit','commit'],['d-pr','prUrl'],['d-agent-status','agentStatus'],['d-review-kind','reviewKind'],['d-question','reviewQuestion']])document.getElementById(id).value=d[key]||'';
   document.getElementById('f-status').value=t.status;
   for(const e of d.evidence)if(!evidenceBuffer.some(x=>x.id===e.id))evidenceBuffer.push(clone(e));
-  renderEvidence();renderAgentRunPanel(t);
+  renderEvidence();renderAgentRunPanel(t);renderPrCheckPanel(t);
+}
+/* -- PULL REQUEST REQUIREMENTS CHECK (pull requests opened by people) --
+   A developer branches with "Copy branch name" (hfh/<KEY>-title). The hfh-pr-check workflow in the
+   repo checks the pull request against this task; the board finds it through /api/pr-check. */
+const PR_CHECK_POLL_MS=60000,PR_CHECK_BATCH=8,PR_CHECK_STATUSES=['ready','inprogress','testing'];
+let prCheckBusy=false;
+function taskKey(t){return String(t?.id||'').slice(-7).toUpperCase();}
+function taskBranchName(t){const slug=String(t?.title||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40).replace(/-+$/g,'');return 'hfh/'+taskKey(t)+(slug?'-'+slug:'');}
+function prCheckLabel(pc){
+  if(!pc)return '';
+  if(pc.state==='merged')return 'Merged';
+  if(pc.state==='closed')return 'Closed';
+  if(!pc.status||pc.status==='waiting')return 'Waiting';
+  if(pc.status!=='completed')return 'Running';
+  return pc.conclusion==='success'?'Passed':pc.conclusion==='failure'?'Changes needed':String(pc.conclusion||'Done');
+}
+// An open pull request blocks Done until its latest commit passes the check. Merged ones count as passed
+// only if the check passed; closed (abandoned) ones don't block.
+function prCheckBlocksDone(pc){if(!pc||pc.state==='closed')return false;return !(pc.status==='completed'&&pc.conclusion==='success');}
+function renderPrCheckPanel(task){
+  const el=document.getElementById('d-pr-check');if(!el)return;
+  const pc=task?.delivery?.prCheck;
+  if(!pc){el.innerHTML=task&&githubRepo(task.delivery?.repoUrl)?`No pull request found yet for <strong>${safe(taskKey(task))}</strong>. Branch name: <code>${safe(taskBranchName(task))}</code>`:'';return;}
+  const links=[[`Pull request #${pc.number}`,pc.url],['Check details',pc.checkUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
+  const color=prCheckLabel(pc)==='Changes needed'?'var(--red)':prCheckLabel(pc)==='Passed'||pc.state==='merged'?'var(--green)':'';
+  el.innerHTML=`Requirements check: <strong style="${color?'color:'+color:''}">${safe(prCheckLabel(pc))}</strong> on commit ${safe(String(pc.sha||'').slice(0,7))} | ${links}${pc.checkedAt?' | Last checked '+safe(new Date(pc.checkedAt).toLocaleTimeString()):''}`;
+}
+function copyBranchName(){
+  const t=tasks.find(x=>x.id===editId);if(!t)return;
+  const name=taskBranchName(t),el=document.getElementById('d-pr-check');
+  const done=()=>{if(el)el.innerHTML=`Copied <code>${safe(name)}</code>. Create your branch with: <code>git checkout -b ${safe(name)}</code>`;};
+  try{navigator.clipboard.writeText(name).then(done,done);}catch{done();}
+}
+// Applies /api/pr-check's answer to a task. Returns true when something other than the check time changed.
+function applyPrCheck(t,s,now=Date.now()){
+  if(!s||!s.found||!s.pr)return false;
+  const d=t.delivery,old=d.prCheck,before=JSON.stringify([t.status,{...d,prCheck:old?{...old,checkedAt:null}:null}]);
+  const pc={number:s.pr.number,url:s.pr.url,title:String(s.pr.title||'').slice(0,200),state:s.pr.state,branch:s.pr.branch,sha:s.pr.sha,
+    status:s.check?.status||'waiting',conclusion:s.check?.conclusion||null,checkUrl:s.check?.url||'',report:String(s.report||'').slice(0,4000),checkedAt:new Date(now).toISOString()};
+  // New commits after an approval mean the reviewer hasn't seen this code yet.
+  if(old&&old.sha&&old.sha!==pc.sha&&(d.approval||d.reviewStatus==='approved')){d.approval=null;d.reviewStatus='draft';d.reviewNotes='';}
+  d.prCheck=pc;d.prUrl=pc.url;d.branch=pc.branch;d.commit=pc.sha;
+  const at=pc.checkedAt,note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:at,author:'HFH requirements check'});};
+  note('pr-'+pc.number,'pr',`Pull request #${pc.number}: ${pc.title}`,pc.url);
+  if(pc.status==='completed'&&pc.conclusion){
+    const passed=pc.conclusion==='success';
+    note(`pr-check-${String(pc.sha).slice(0,12)}-${pc.conclusion}`,'test',`Requirements check ${passed?'passed':'needs changes'} on pull request #${pc.number} (commit ${String(pc.sha).slice(0,7)})`+(pc.report?'\n'+pc.report.replace(/<!--[\s\S]*?-->/g,'').slice(0,1500):''),pc.checkUrl);
+    if(passed&&pc.state==='open'&&d.reviewer&&!['pending','approved'].includes(d.reviewStatus)){
+      d.reviewStatus='pending';d.reviewKind='implementation';d.submittedAt=at;d.approval=null;
+      if(['ready','inprogress'].includes(t.status))t.status='testing';
+    }
+  }
+  return JSON.stringify([t.status,{...d,prCheck:{...pc,checkedAt:null}}])!==before;
+}
+function prCheckCandidates(){
+  return tasks.filter(t=>PR_CHECK_STATUSES.includes(t.status)&&githubRepo(t.delivery?.repoUrl)&&!agentRunActive(t.delivery?.agentRun)&&!['merged','closed'].includes(t.delivery?.prCheck?.state))
+    .sort((a,b)=>String(a.delivery.prCheck?.checkedAt||'').localeCompare(String(b.delivery.prCheck?.checkedAt||''))).slice(0,PR_CHECK_BATCH);
+}
+async function pollPrChecks(force=false,only=null){
+  if(prCheckBusy||!agentApiAvailable())return;
+  if(!force&&typeof document.hidden==='boolean'&&document.hidden)return;
+  const list=only?[only]:prCheckCandidates();if(!list.length)return;
+  prCheckBusy=true;let changed=false;
+  try{
+    for(const t of list){
+      try{
+        const res=await fetch(`/api/pr-check?repo=${encodeURIComponent(githubRepo(t.delivery.repoUrl))}&key=${encodeURIComponent(taskKey(t))}`,{cache:'no-store'});
+        const data=await res.json().catch(()=>({}));
+        if(!res.ok){if(only)agentMsg('Pull request check: '+(data.error||'HTTP '+res.status),'error');continue;}
+        if(!data.found){if(only)renderPrCheckPanel(t);continue;}
+        const prev=clone(t);
+        if(applyPrCheck(t,data)){recordEvent('task',t.id,'pr_check_'+prCheckLabel(t.delivery.prCheck).toLowerCase().replace(/\s+/g,'_'),prev,t,{pr:t.delivery.prCheck.number});markDeliveryPending(t);changed=true;refreshOpenAgentForm(t);}
+        else if(editId===t.id)renderPrCheckPanel(t);
+      }catch(e){if(only)agentMsg('Could not reach the board service to check the pull request.','error');}
+    }
+    if(changed)save();
+    renderAll();
+  }finally{prCheckBusy=false;}
+}
+function checkPrNow(){
+  const t=tasks.find(x=>x.id===editId);if(!t)return;
+  if(!githubRepo(document.getElementById('d-repo').value||t.delivery.repoUrl))return agentMsg('Add the GitHub repository URL first, and save the task.','error');
+  if(!agentApiAvailable())return agentMsg('Pull request checks need the hosted board.','error');
+  const el=document.getElementById('d-pr-check');if(el)el.textContent='Looking for the pull request...';
+  pollPrChecks(true,t);
 }
 async function pollAgentRuns(force=false){
   if(agentPollBusy||!agentApiAvailable())return;
@@ -2771,7 +2858,7 @@ if(typeof supabase !== 'undefined'){
   scorePendingTickets();
   renderAll();
 }
-if(typeof setInterval==='function'){setInterval(pollAgentRuns,AGENT_POLL_MS);setTimeout(()=>pollAgentRuns(true),4000);}
+if(typeof setInterval==='function'){setInterval(pollAgentRuns,AGENT_POLL_MS);setTimeout(()=>pollAgentRuns(true),4000);setInterval(pollPrChecks,PR_CHECK_POLL_MS);setTimeout(()=>pollPrChecks(true),8000);}
 </script>
 
 </body>

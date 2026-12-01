@@ -231,3 +231,12 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
 - Board stores it as `delivery.agentRun.failure`; `agentFailureText()` shows it in red on the Kanban card (truncated), in the run panel and Review Inbox, in the card chip tooltip, and in the reviewer's question.
 - Ticket Scoring window: number and keyword boxes now use the dark theme; always-human keyword boxes line up with the signal keyword column instead of an 80px column.
 - Tests: agent-api covers log parsing, failure details, unreadable logs and no extra calls on success; agent-dom covers the reason text, escaping and the review question.
+
+## Pull request requirements check (2026-12-01)
+- Human developers' pull requests are checked against their board task before merge: verification commands, then a Claude review of each acceptance criterion, then risks. The result is posted as one comment and as a required status check, "HFH requirements check".
+- New: `api/pr-brief.js`, `api/pr-check.js`, `api/_prcheck.js`, `agent-workflow/hfh-pr-check.yml` (installed in this repo as the pilot).
+- Board changes:
+  - A Copy branch name button, Check pull request now, and a check status line in the task.
+  - A "PR check: ..." card chip, evidence, an automatic review request, approval cleared by new commits, and a Done gate.
+- Tests: `tests/pr-check-api.cjs` and `tests/pr-check-dom.cjs`, plus local runs of the workflow's decision script. All 9 suites pass.
+- The team sign-in patch (on hold) changes `api/_tickets.js` too, so rebase it before applying.

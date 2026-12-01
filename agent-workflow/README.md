@@ -50,3 +50,33 @@ Approving still requires the reviewer to sign off; merging the PR is done in Git
 - Claude runs with Read/Edit/Write and Bash inside the ephemeral Actions runner (needed to run verification commands). `git push`, `git commit` and `gh` are blocked for Claude, and checkout does not persist credentials; only the workflow's final step pushes.
 - The job's token is limited to `contents: write` and `pull-requests: write` on that one repo.
 - Runs only work on the hosted board (Vercel), not when the HTML file is opened from disk.
+
+## Pull request requirements check (`hfh-pr-check.yml`)
+
+This workflow checks pull requests opened by people against their board task before they can be merged.
+
+**How developers use it**
+1. Open the task on the board, go to **GitHub and completion evidence**, and click **Copy branch name** (for example `hfh/6A4HT8N-fix-intake-typo`). You can also put `[6A4HT8N]` in the pull request title instead. The key is the 7 characters on the task card.
+2. Push the branch and open a pull request. The check runs on every push.
+3. The check posts one comment showing:
+   - whether the task's verification commands passed;
+   - each acceptance criterion as met, not met or unclear, with evidence;
+   - any risks it found.
+   It fails if anything isn't met, tests fail, or there's a high risk.
+4. The board finds the pull request by itself (every minute, or when you click **Check pull request now**). It shows **PR check: Passed / Changes needed / Running** on the card and records the result as evidence.
+   - When the check passes, the task moves to Testing and the reviewer is asked to review.
+   - New commits after an approval clear the approval.
+   - Done is blocked until the latest commit passes.
+
+**Setup for a repository**
+1. Copy `hfh-pr-check.yml` to `.github/workflows/` on the default branch.
+2. Add these Actions secrets:
+   - `HFH_REVIEW_KEY`: the same value as `PR_REVIEW_KEY` in Vercel.
+   - `CLAUDE_CODE_OAUTH_TOKEN`: or `ANTHROPIC_API_KEY`.
+3. Add the repository to `PR_CHECK_REPOS` in Vercel (comma separated), or to `AGENT_ALLOWED_REPOS` if agents should also run there. Redeploy.
+4. Go to **Settings > Branches > Add rule** for `main`. Turn on **Require status checks to pass before merging** and select **HFH requirements check**. This is free for public repositories; private repositories need GitHub Team.
+
+**Security**
+- Pull requests from forks are skipped; they never receive your secrets.
+- The verification commands come from the board task. They run in a separate job with read-only access and no secrets.
+- Claude can read the code but can't edit, commit or push.
