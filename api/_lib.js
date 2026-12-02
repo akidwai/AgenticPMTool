@@ -9,20 +9,34 @@ const MAX_BRIEF = 60000;
 const MAX_TITLE = 200;
 const MODES = ['claude', 'dry_run'];
 
+// Per-owner tokens: GITHUB_TOKEN_<OWNER> (owner upper-cased, other characters as _) is used for that
+// owner's repositories, e.g. GITHUB_TOKEN_HEALTHFORCEHUB for Healthforcehub/*. GITHUB_TOKEN covers the rest.
+// A fine-grained token can only reach one account or organization, hence one token per owner.
+function ownerTokenName(owner) {
+  return 'GITHUB_TOKEN_' + String(owner || '').toUpperCase().replace(/[^A-Z0-9]/g, '_');
+}
+
 function config(env) {
-  const token = env.GITHUB_TOKEN || '';
-  const passphrase = env.AGENT_RUN_PASSPHRASE || '';
+  const clean = v => String(v || '').trim();
+  const tokens = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (/^GITHUB_TOKEN_[A-Z0-9_]+$/.test(k) && clean(v)) tokens[k] = clean(v);
+  }
+  const token = clean(env.GITHUB_TOKEN);
+  const passphrase = clean(env.AGENT_RUN_PASSPHRASE);
   const allowed = new Set((env.AGENT_ALLOWED_REPOS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
   const workflow = env.AGENT_WORKFLOW_FILE || 'hfh-agent.yml';
-  if (!token || !passphrase || !allowed.size) {
+  if ((!token && !Object.keys(tokens).length) || !passphrase || !allowed.size) {
     return { error: 'Agent runs are not configured. Set GITHUB_TOKEN, AGENT_RUN_PASSPHRASE and AGENT_ALLOWED_REPOS in Vercel.' };
   }
-  return { token, passphrase, allowed, workflow };
+  return { token, tokens, passphrase, allowed, workflow };
 }
 
 // Constant-time comparison so the passphrase cannot be guessed by timing.
+// Stray spaces or line breaks from pasting are ignored on both sides.
 function checkPass(given, expected) {
-  if (typeof given !== 'string' || !given) return false;
+  if (typeof given !== 'string' || !given.trim() || !String(expected || '').trim()) return false;
+  given = given.trim(); expected = String(expected).trim();
   const a = crypto.createHash('sha256').update(given).digest();
   const b = crypto.createHash('sha256').update(expected).digest();
   return crypto.timingSafeEqual(a, b);
@@ -68,12 +82,19 @@ function send(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+// Picks the token for the repository's owner from the path (/repos/<owner>/...).
+function tokenFor(cfg, path) {
+  const m = String(path).match(/^\/repos\/([^/]+)\//);
+  return (m && cfg.tokens && cfg.tokens[ownerTokenName(m[1])]) || cfg.token;
+}
+
 async function gh(cfg, path, options = {}, fetchImpl = fetch) {
+  const token = tokenFor(cfg, path);
   const response = await fetchImpl(GITHUB_API + path, {
     ...options,
     headers: {
       Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${cfg.token}`,
+      Authorization: `Bearer ${token}`,
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'healthforcehub-pm-agent',
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
@@ -103,6 +124,6 @@ function boardStatus(run, pr) {
 
 module.exports = {
   RUN_KEY_RE, BRANCH_RE, MAX_BRIEF, MAX_TITLE, MODES,
-  config, checkPass, parseRepo, isAllowed, newRunKey, agentBranch, runTitle,
+  config, checkPass, ownerTokenName, tokenFor, parseRepo, isAllowed, newRunKey, agentBranch, runTitle,
   readBody, send, gh, ghError, boardStatus
 };

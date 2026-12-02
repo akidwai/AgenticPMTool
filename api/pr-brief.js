@@ -8,7 +8,7 @@ const P = require('./_prcheck');
 function create(env = process.env, fetchImpl = fetch) {
   return async function handler(req, res) {
     if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return L.send(res, 405, { error: 'Use GET.' }); }
-    const reviewKey = env.PR_REVIEW_KEY || '';
+    const reviewKey = String(env.PR_REVIEW_KEY || '').trim();
     if (!reviewKey) return L.send(res, 503, { error: 'Pull request checks are not configured. Set PR_REVIEW_KEY in Vercel.' });
     if (!L.checkPass(req.headers['x-review-key'], reviewKey)) return L.send(res, 401, { error: 'Missing or incorrect x-review-key header.' });
 

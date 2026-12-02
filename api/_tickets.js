@@ -11,7 +11,7 @@ const MAX_BATCH = 50;
 const CONTENT_FIELDS = ['title', 'description', 'steps', 'expected', 'actual', 'criteria', 'files', 'repoUrl', 'priority', 'projectId', 'projectName', 'module', 'tags', 'reporter', 'customer', 'sourceUrl', 'receivedAt'];
 
 function ticketConfig(env) {
-  const key = env.TICKET_INTAKE_KEY || '';
+  const key = String(env.TICKET_INTAKE_KEY || '').trim();
   if (!key) return { error: 'Ticket intake is not configured. Set TICKET_INTAKE_KEY in Vercel.' };
   return { key, sbUrl: (env.SUPABASE_URL || DEFAULT_SB_URL).replace(/\/$/, ''), sbKey: env.SUPABASE_KEY || DEFAULT_SB_KEY };
 }

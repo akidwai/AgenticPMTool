@@ -66,3 +66,9 @@ The project board now supports inline owner creation from the project modal: use
 - The board polls `/api/pr-check` every 60 seconds for tasks that have a repo and are in ready, inprogress or testing (up to 8 per cycle), and stores the result in `delivery.prCheck`.
   - Evidence ids are `pr-<n>` and `pr-check-<sha12>-<conclusion>`.
   - When the check passes, a review is requested. A new commit clears the approval. `validateWorkItem` blocks Done until the latest commit passes.
+
+## Repositories in other accounts and organizations (2026-12-02)
+- The API picks a GitHub token by repository owner: `GITHUB_TOKEN_<OWNER>` (for example `GITHUB_TOKEN_HEALTHFORCEHUB`), falling back to `GITHUB_TOKEN`. A fine-grained token only reaches one owner.
+- All keys and passphrases are compared with surrounding whitespace ignored.
+- The PR check's verification commands come from the repository variable `HFH_VERIFY_COMMANDS`. The task's commands are used only if the repository sets `HFH_USE_BOARD_COMMANDS=true` (AgenticPMTool does; private repositories shouldn't until sign-in).
+

@@ -240,3 +240,8 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
   - A "PR check: ..." card chip, evidence, an automatic review request, approval cleared by new commits, and a Done gate.
 - Tests: `tests/pr-check-api.cjs` and `tests/pr-check-dom.cjs`, plus local runs of the workflow's decision script. All 9 suites pass.
 - The team sign-in patch (on hold) changes `api/_tickets.js` too, so rebase it before applying.
+
+## Organization repositories and safer verification commands (2026-12-02)
+- Per-owner GitHub tokens (`GITHUB_TOKEN_<OWNER>`) so the board can reach Healthforcehub repositories (vela-all) and akidwai's at the same time.
+- Keys and passphrases are trimmed before comparing, after two setup failures caused by pasted whitespace.
+- hfh-pr-check runs `HFH_VERIFY_COMMANDS` from the repository settings, not commands from the board, unless `HFH_USE_BOARD_COMMANDS=true`. The board is still open (no sign-in), so board-supplied commands must not run next to private code.
