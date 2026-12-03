@@ -1,6 +1,7 @@
 // Shared rules for the pull request requirements check (used by pr-brief, pr-check and tests).
 const TASK_KEY_RE = /^[A-Za-z0-9]{7}$/;
 const CHECK_NAME = 'HFH requirements check';
+const WORKFLOW_NAME = 'HFH PR check';
 const MARKER = '<!-- hfh-pr-check -->';
 
 // Finds the board task a pull request belongs to: branch "hfh/<KEY>-...", agent branch
@@ -22,4 +23,4 @@ function branchFor(key, title) {
   return `hfh/${key}${slug ? '-' + slug : ''}`;
 }
 
-module.exports = { TASK_KEY_RE, CHECK_NAME, MARKER, linkFromPull, branchFor };
+module.exports = { TASK_KEY_RE, CHECK_NAME, WORKFLOW_NAME, MARKER, linkFromPull, branchFor };

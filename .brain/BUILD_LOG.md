@@ -245,3 +245,7 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
 - Per-owner GitHub tokens (`GITHUB_TOKEN_<OWNER>`) so the board can reach Healthforcehub repositories (vela-all) and akidwai's at the same time.
 - Keys and passphrases are trimmed before comparing, after two setup failures caused by pasted whitespace.
 - hfh-pr-check runs `HFH_VERIFY_COMMANDS` from the repository settings, not commands from the board, unless `HFH_USE_BOARD_COMMANDS=true`. The board is still open (no sign-in), so board-supplied commands must not run next to private code.
+
+## PR check results for private repositories (2026-12-03)
+- Fine-grained tokens can't get the Checks permission, so `/api/pr-check` couldn't read check runs on private repositories (vela-all). When check-runs is refused, it now reads the latest "HFH PR check" workflow run for the commit and its "HFH requirements check" job through Actions.
+- The Healthforcehub token (`GITHUB_TOKEN_HEALTHFORCEHUB`) has read-only Actions, Issues, Metadata and Pull requests on vela-all.

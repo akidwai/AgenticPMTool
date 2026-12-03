@@ -73,7 +73,7 @@ This workflow checks pull requests opened by people against their board task bef
 2. Add these Actions secrets:
    - `HFH_REVIEW_KEY`: the same value as `PR_REVIEW_KEY` in Vercel.
    - `CLAUDE_CODE_OAUTH_TOKEN`: or `ANTHROPIC_API_KEY`.
-3. Add the repository to `PR_CHECK_REPOS` in Vercel (comma separated), or to `AGENT_ALLOWED_REPOS` if agents should also run there. If the repository belongs to another account or organization, also add a token for it named `GITHUB_TOKEN_<OWNER>`, for example `GITHUB_TOKEN_HEALTHFORCEHUB`. That token needs read access to Checks, Issues and Pull requests, plus Actions write if agents should run. Redeploy.
+3. Add the repository to `PR_CHECK_REPOS` in Vercel (comma separated), or to `AGENT_ALLOWED_REPOS` if agents should also run there. If the repository belongs to another account or organization, also add a token for it named `GITHUB_TOKEN_<OWNER>`, for example `GITHUB_TOKEN_HEALTHFORCEHUB`. That token needs read-only Actions, Issues and Pull requests (fine-grained tokens have no Checks permission; the board reads the check result through Actions), plus Actions write if agents should run. Redeploy.
 3b. Add the repository variable `HFH_VERIFY_COMMANDS` (for example `npm ci && npm test`). Only set `HFH_USE_BOARD_COMMANDS=true` for repositories whose code is public anyway. Until the board has sign-in, anyone who can open it could edit a task's commands.
 4. Go to **Settings > Branches > Add rule** for `main`. Turn on **Require status checks to pass before merging** and select **HFH requirements check**. This is free for public repositories; private repositories need GitHub Team.
 

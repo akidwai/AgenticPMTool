@@ -6,6 +6,20 @@ const P = require('./_prcheck');
 
 const MAX_REPORT = 6000;
 
+// Latest "HFH PR check" workflow run for this commit, and its "HFH requirements check" job.
+async function checkFromActions(cfg, repo, sha, fetchImpl) {
+  const wr = await L.gh(cfg, `/repos/${repo.full}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=20`, {}, fetchImpl);
+  if (!wr.ok) return null;
+  const run = (wr.data?.workflow_runs || []).filter(r => r.name === P.WORKFLOW_NAME)
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || (b.run_attempt || 0) - (a.run_attempt || 0))[0];
+  if (!run) return null;
+  const jobs = await L.gh(cfg, `/repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=20`, {}, fetchImpl);
+  const job = jobs.ok ? (jobs.data?.jobs || []).find(j => j.name === P.CHECK_NAME) : null;
+  if (job) return { status: job.status, conclusion: job.conclusion, url: job.html_url, completedAt: job.completed_at };
+  // The job hasn't been created yet (earlier jobs still running): report the run's progress.
+  return { status: run.status === 'completed' ? 'completed' : 'in_progress', conclusion: run.status === 'completed' ? run.conclusion : null, url: run.html_url, completedAt: null };
+}
+
 function create(env = process.env, fetchImpl = fetch) {
   return async function handler(req, res) {
     if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return L.send(res, 405, { error: 'Use GET.' }); }
@@ -30,6 +44,10 @@ function create(env = process.env, fetchImpl = fetch) {
     if (runs.ok) {
       const c = (runs.data?.check_runs || []).sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)))[0];
       if (c) check = { status: c.status, conclusion: c.conclusion, url: c.html_url, completedAt: c.completed_at };
+    } else {
+      // Fine-grained tokens have no Checks permission, so private repositories can't list check runs.
+      // The check is a GitHub Actions job, so read the same result through Actions (read-only).
+      check = await checkFromActions(cfg, repo, pr.sha, fetchImpl);
     }
     const comments = await L.gh(cfg, `/repos/${repo.full}/issues/${pr.number}/comments?per_page=100`, {}, fetchImpl);
     if (comments.ok) {
