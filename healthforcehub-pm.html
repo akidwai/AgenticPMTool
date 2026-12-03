@@ -899,19 +899,53 @@ function authGate(){
   }
   return g;
 }
-function authScreen(html){const g=authGate();g.style.display='flex';g.innerHTML=`<div class="auth-card"><div class="logo-icon" style="margin-bottom:14px">+</div>${html}<p class="auth-msg" id="auth-msg" role="alert"></p></div>`;const f=g.querySelector('input');if(f)f.focus();}
+function authScreen(html){const g=authGate();g.style.display='flex';g.innerHTML=`<div class="auth-card"><div class="logo-icon" style="margin-bottom:14px">+</div>${html}<p class="auth-msg" id="auth-msg" role="alert"></p></div>`;const f=g.querySelector('input:not([hidden])');if(f)f.focus();}
 function authMsg(text,kind='err'){const m=document.getElementById('auth-msg');if(!m)return;m.textContent=text||'';m.className='auth-msg '+kind;m.style.display=text?'block':'none';}
 function authError(err){
   const t=String(err?.message||err||'');
   if(/rate limit|too many|security purposes/i.test(t))return 'Too many sign-in emails were sent recently. Wait a few minutes, then try again.';
+  if(/invalid login credentials/i.test(t))return 'Email or password is incorrect. If you haven\'t set a password yet, use "Forgot password or first time here?" below.';
   if(/expired|invalid/i.test(t))return 'That code is wrong or has expired. Check the latest email, or send a new code.';
+  if(/should be different/i.test(t))return 'Choose a password you haven\'t used here before.';
   return t||'Something went wrong. Try again.';
 }
+const PASSWORD_MIN=10;
+// Returns an error message, or '' when the password is acceptable.
+function passwordProblem(pw,confirm){
+  if(pw.length<PASSWORD_MIN)return `Use at least ${PASSWORD_MIN} characters.`;
+  if(!/[A-Za-z]/.test(pw)||!/[0-9]/.test(pw))return 'Use both letters and numbers.';
+  if(pw!==confirm)return 'The two passwords don\'t match.';
+  return '';
+}
+let authSettingPassword=false;
+// Email and password. People without a password (or who forgot it) get a one-time code by email, then choose one.
 function showSignIn(){
-  authScreen(`<h2 id="auth-title">Sign in to HealthForceHub PM</h2><p>Enter your work email. We'll email you a 6-digit sign-in code.</p>
-    <form id="auth-form"><div class="form-group"><label for="auth-email">Work email</label><input id="auth-email" type="email" autocomplete="email" required value="${safe(authEmail)}"></div>
-    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-send">Email me a code</button></div></form>`);
+  authSettingPassword=false;
+  authScreen(`<h2 id="auth-title">Sign in to HealthForceHub PM</h2><p>Use your work email and password.</p>
+    <form id="auth-form"><div class="form-group"><label for="auth-email">Work email</label><input id="auth-email" type="email" autocomplete="username" required value="${safe(authEmail)}"></div>
+    <div class="form-group"><label for="auth-password">Password</label><input id="auth-password" type="password" autocomplete="current-password" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-send">Sign in</button></div></form>
+    <p style="margin:14px 0 0"><button type="button" class="btn btn-secondary btn-sm" id="auth-forgot">Forgot password or first time here?</button></p>`);
+  if(authEmail)document.getElementById('auth-password').focus();
+  document.getElementById('auth-forgot').onclick=()=>{authEmail=document.getElementById('auth-email').value.trim().toLowerCase();showResetRequest();};
   document.getElementById('auth-form').onsubmit=async e=>{
+    e.preventDefault();const email=document.getElementById('auth-email').value.trim().toLowerCase(),password=document.getElementById('auth-password').value;
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return authMsg('Enter a valid email address.');
+    if(!password)return authMsg('Enter your password.');
+    authEmail=email;
+    const b=document.getElementById('auth-send');b.disabled=true;b.textContent='Signing in...';
+    const {data,error}=await sb.auth.signInWithPassword({email,password});
+    b.disabled=false;b.textContent='Sign in';
+    if(error)return authMsg(authError(error));
+    if(data?.session)enterBoard(data.session);
+  };
+}
+function showResetRequest(){
+  authScreen(`<h2 id="auth-title">Set or reset your password</h2><p>Enter your work email. We'll send a 6-digit code, then you choose a new password. You only need to do this once.</p>
+    <form id="auth-reset-form"><div class="form-group"><label for="auth-email">Work email</label><input id="auth-email" type="email" autocomplete="email" required value="${safe(authEmail)}"></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-send">Email me a code</button><button class="btn btn-secondary" type="button" id="auth-back">Back to sign in</button></div></form>`);
+  document.getElementById('auth-back').onclick=showSignIn;
+  document.getElementById('auth-reset-form').onsubmit=async e=>{
     e.preventDefault();const email=document.getElementById('auth-email').value.trim().toLowerCase();
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return authMsg('Enter a valid email address.');
     const b=document.getElementById('auth-send');b.disabled=true;b.textContent='Sending...';
@@ -922,22 +956,43 @@ function showSignIn(){
   };
 }
 function showCodeEntry(){
-  authScreen(`<h2 id="auth-title">Check your email</h2><p>We sent a sign-in code to <strong>${safe(authEmail)}</strong>. Enter it below, or click the link in the email on this device.</p>
-    <form id="auth-code-form"><div class="form-group"><label for="auth-code">Sign-in code</label><input id="auth-code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
-    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-verify">Sign in</button><button class="btn btn-secondary" type="button" id="auth-back">Use a different email</button></div></form>`);
-  document.getElementById('auth-back').onclick=showSignIn;
+  authScreen(`<h2 id="auth-title">Check your email</h2><p>We sent a 6-digit code to <strong>${safe(authEmail)}</strong>. Enter it below to choose your password.</p>
+    <form id="auth-code-form"><div class="form-group"><label for="auth-code">Code</label><input id="auth-code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-verify">Continue</button><button class="btn btn-secondary" type="button" id="auth-back">Back</button></div></form>`);
+  document.getElementById('auth-back').onclick=showResetRequest;
   document.getElementById('auth-code-form').onsubmit=async e=>{
     e.preventDefault();const token=document.getElementById('auth-code').value.replace(/\s/g,'');
     if(!/^\d{6,10}$/.test(token))return authMsg('Enter the code from the email.');
     const b=document.getElementById('auth-verify');b.disabled=true;b.textContent='Checking...';
+    authSettingPassword=true; // stop the automatic sign-in until a password is chosen
     const {data,error}=await sb.auth.verifyOtp({email:authEmail,token,type:'email'});
-    b.disabled=false;b.textContent='Sign in';
+    b.disabled=false;b.textContent='Continue';
+    if(error){authSettingPassword=false;return authMsg(authError(error));}
+    if(data?.session)showSetPassword(data.session);
+  };
+}
+// Choose a new password. From the sign-in flow it then opens the board; from the board it just closes.
+function showSetPassword(session,{fromBoard=false}={}){
+  authScreen(`<h2 id="auth-title">${fromBoard?'Change your password':'Choose your password'}</h2><p>At least ${PASSWORD_MIN} characters, with letters and numbers. Next time, sign in with your email and this password.</p>
+    <form id="auth-pw-form"><input type="email" autocomplete="username" value="${safe(session?.user?.email||authEmail)}" hidden>
+    <div class="form-group"><label for="auth-new-password">New password</label><input id="auth-new-password" type="password" autocomplete="new-password" required></div>
+    <div class="form-group"><label for="auth-new-password2">Confirm new password</label><input id="auth-new-password2" type="password" autocomplete="new-password" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-save-pw">Save password</button>${fromBoard?'<button class="btn btn-secondary" type="button" id="auth-cancel">Cancel</button>':''}</div></form>`);
+  if(fromBoard)document.getElementById('auth-cancel').onclick=()=>document.getElementById('auth-gate')?.remove();
+  document.getElementById('auth-pw-form').onsubmit=async e=>{
+    e.preventDefault();const pw=document.getElementById('auth-new-password').value,pw2=document.getElementById('auth-new-password2').value;
+    const problem=passwordProblem(pw,pw2);if(problem)return authMsg(problem);
+    const b=document.getElementById('auth-save-pw');b.disabled=true;b.textContent='Saving...';
+    const {error}=await sb.auth.updateUser({password:pw});
+    b.disabled=false;b.textContent='Save password';
     if(error)return authMsg(authError(error));
-    if(data?.session)enterBoard(data.session);
+    authSettingPassword=false;
+    if(fromBoard){document.getElementById('auth-gate')?.remove();deliveryNotice('Password changed.');return;}
+    enterBoard(session);
   };
 }
 async function enterBoard(session){
-  if(authEntered)return;
+  if(authEntered||authSettingPassword)return;
   const email=String(session?.user?.email||'').toLowerCase();
   const {data,error}=await sb.rpc('hfh_team_member');
   // Before team_sign_in.sql is applied the function does not exist yet; let signed-in people in.
@@ -955,6 +1010,9 @@ function addSignOutButton(email){
   if(document.getElementById('sign-out-btn'))return;
   const b=document.createElement('button');b.id='sign-out-btn';b.type='button';b.className='btn btn-secondary btn-sm';b.textContent='Sign out';b.title='Signed in as '+email;b.onclick=signOutBoard;
   document.querySelector('.user-badge')?.after(b);
+  const c=document.createElement('button');c.id='change-password-btn';c.type='button';c.className='btn btn-secondary btn-sm';c.textContent='Password';c.title='Change your password';
+  c.onclick=async()=>{const {data}=await sb.auth.getSession();if(data?.session)showSetPassword(data.session,{fromBoard:true});};
+  b.after(c);
 }
 // Signing out also clears this browser's copy of the board, so a shared computer keeps nothing.
 async function signOutBoard(){

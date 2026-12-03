@@ -257,3 +257,9 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
 - Tests: new `tests/auth-dom.cjs` (fake Supabase client); tickets-api covers the missing server key. All 8 suites pass.
 - Known follow-up: review approvals still trust the switchable developer name. A next step is to tie decisions to the signed-in identity.
 - (2026-12-03, rebased) `/api/pr-brief` now also requires `SUPABASE_SERVICE_ROLE_KEY`, because after the lock the page key can't read tasks. The `DEFAULT_SB_KEY` fallback is removed everywhere. All 10 test suites pass.
+
+## Password sign-in and a narrower lock (2026-12-03)
+- The sign-in screen is now **email and password** (`signInWithPassword`); it sends no email. "Forgot password or first time here?" sends a 6-digit code (`signInWithOtp`). The code alone doesn't open the board: the person must choose a password (`updateUser`) first. `authSettingPassword` holds back the automatic `SIGNED_IN` entry until then.
+- Passwords need at least 10 characters, with letters and numbers. A **Password** button next to Sign out changes it while signed in.
+- `team_sign_in_step2_lock.sql` now only touches the board's tables (tasks, members, projects, pm_settings, pm_stakeholders, pm_tickets) and limits `events` reads to the team. The first version replaced every table's rules, which would have opened the already deny-all tables (customers, transactions, users, agent_*, workflows...) to team members. The narrower version is what was applied in production on 2026-12-03. The rollback restores the previous open rules for exactly those tables.
+- Verified from outside: the public key reads nothing and can't insert.

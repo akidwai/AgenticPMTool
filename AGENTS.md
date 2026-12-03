@@ -72,10 +72,10 @@ The project board now supports inline owner creation from the project modal: use
 - All keys and passphrases are compared with surrounding whitespace ignored.
 - The PR check's verification commands come from the repository variable `HFH_VERIFY_COMMANDS`. The task's commands are used only if the repository sets `HFH_USE_BOARD_COMMANDS=true` (AgenticPMTool does; private repositories shouldn't until sign-in).
 ## Team sign-in (2026-11-30)
-- The hosted board requires sign-in with a 6-digit email code (Supabase Auth). The magic link in the same email also works.
+- The hosted board requires sign-in with email and password (Supabase Auth). First-time users and forgotten passwords get a 6-digit email code, then must choose a password (at least 10 characters, with letters and numbers). The Password button changes it.
 - Access is controlled by the `pm_team` table (email, name, role). It has no policies, so it's managed only in the Supabase SQL editor. The person's name from this list becomes their developer name on the board.
 - `team_sign_in_step1.sql` adds the team list and the `hfh_is_team()` / `hfh_team_member()` functions. It's safe to run and changes no existing rules.
-- `team_sign_in_step2_lock.sql` replaces every rule on every public table with "signed-in team members only". The public page key then gets nothing. Undo with `team_sign_in_rollback.sql`.
+- `team_sign_in_step2_lock.sql` sets "signed-in team members only" on the board's tables (tasks, members, projects, pm_settings, pm_stakeholders, pm_tickets) and team-only reads on events. Deny-all tables are left alone. The public page key then gets nothing. Undo with `team_sign_in_rollback.sql`.
 - Until step 1 is applied, any signed-in person gets in, so the board can be deployed before the database change.
 - Sign out clears the browser's `emr-` data. Opening the file directly (no Supabase library) still works in local mode.
 - The ticket API writes with `SUPABASE_SERVICE_ROLE_KEY` (Vercel, server only) and needs `TICKET_INTAKE_KEY`.
