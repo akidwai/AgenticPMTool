@@ -2147,6 +2147,7 @@ function decideReview(id,decision,notes){
   if(!notes.trim()){alert('Add a review decision note.');return;}
   if(decision==='approved'&&t.delivery.reviewKind==='implementation'&&(!t.delivery.evidence.length||!t.delivery.criteria.trim())){alert('Acceptance criteria and evidence are required.');return;}
   t.delivery.reviewStatus=decision==='approved'&&t.delivery.reviewKind!=='implementation'?'answered':decision;t.delivery.reviewNotes=notes.trim();
+  if(t.delivery.reviewKind==='implementation')t.delivery.reviewHistory=[...(t.delivery.reviewHistory||[]),{at:isoNow(),by:reviewer.name,decision,runKey:t.delivery.agentRun?.key||'',revision:t.delivery.agentRun?.revision||0}].slice(-30);
   t.delivery.approval=decision==='approved'&&t.delivery.reviewKind==='implementation'?{memberId:reviewer.id,name:reviewer.name,at:isoNow(),notes:notes.trim()}:null;
   markDeliveryPending(t);
   recordEvent('task',t.id,'review_'+t.delivery.reviewStatus,null,t);save();renderAll();
@@ -2164,10 +2165,10 @@ function renderDeliveryViews(){
   function tree(items,seen=new Set()) {return `<ul class="work-tree">${items.filter(t=>visible.has(t.id)&&!seen.has(t.id)).map(t=>{const next=new Set(seen);next.add(t.id);const r=rollup(t);return `<li><div class="delivery-row"><span class="delivery-chip">${WORK_LABELS[t.delivery?.type]||'Task'}</span><button class="btn btn-secondary btn-sm" data-open-work="${safe(t.id)}">${safe(t.title)}</button><span class="delivery-muted">${safe(STAT_LBL[t.status])} | ${r.done}/${r.total} leaf items done (${Math.round(r.done/r.total*100)}%)</span></div>${tree(tasks.filter(x=>x.delivery?.parentId===t.id),next)}</li>`;}).join('')}</ul>`;}
   document.getElementById('hierarchy-view').innerHTML=`<div class="delivery-row"><h2>Project Work Hierarchy</h2><button class="btn btn-primary" onclick="openModal()">Add Work Item</button></div><p class="delivery-muted">Project / Epic / Feature / User Story / Task. Existing tasks remain unparented until organized. Progress counts completed leaf items.</p>`+projects.filter(p=>!activeProjectId||p.id===activeProjectId).map(p=>`<section class="delivery-panel"><h3>${safe(p.name)}</h3><p class="delivery-muted">Stakeholders: ${safe(stakeholders.filter(s=>s.projectIds.includes(p.id)).map(s=>s.name).join(', ')||'None assigned')}</p>${tree(tasks.filter(t=>t.projectId===p.id&&!t.delivery?.parentId))}</section>`).join('')+(!activeProjectId?`<section class="delivery-panel"><h3>No Project</h3>${tree(tasks.filter(t=>!t.projectId&&!t.delivery?.parentId))}</section>`:'');
   const pending=filtered.filter(t=>t.delivery?.reviewStatus==='pending');document.getElementById('review-count').textContent=pending.length?`(${pending.length})`:'';
-  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p>${d.agentRun?`<p class="delivery-muted">${agentRunLinks(d.agentRun)}</p>`:''}<p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div><div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
+  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p>${d.agentRun?`<p class="delivery-muted">${agentRunLinks(d.agentRun)}</p>`:''}<p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div>${reviseOffered(t)?`<label class="delivery-check"><input type="checkbox" id="review-revise-${safe(t.id)}" checked>If I request changes, send my note to the Dev Agent to fix on the same pull request (revision ${(d.revisions||[]).length+1} of ${AGENT_MAX_REVISIONS})</label>`:''}<div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
   renderStakeholders();
   document.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
-  document.querySelectorAll('[data-review-id]').forEach(b=>b.onclick=()=>decideReview(b.dataset.reviewId,b.dataset.decision,document.getElementById('review-note-'+b.dataset.reviewId).value));
+  document.querySelectorAll('[data-review-id]').forEach(b=>b.onclick=()=>{const id=b.dataset.reviewId,revise=b.dataset.decision==='changes_requested'&&document.getElementById('review-revise-'+id)?.checked;decideReview(id,b.dataset.decision,document.getElementById('review-note-'+id).value);const t=tasks.find(x=>x.id===id);if(revise&&t?.delivery.reviewStatus==='changes_requested')sendRevision(t,{fromInbox:true});});
 }
 function renderStakeholders(){
   document.getElementById('stakeholders-view').innerHTML=`<div class="delivery-row"><h2>Project Stakeholders</h2><button class="btn btn-primary" onclick="openStakeholder()">Add Stakeholder</button></div>`+(stakeholders.filter(s=>!s.deleted&&(!activeProjectId||s.projectIds.includes(activeProjectId))).map(s=>`<article class="delivery-panel"><div class="delivery-row"><h3>${safe(s.name)}</h3><button class="btn btn-secondary btn-sm" data-stakeholder="${safe(s.id)}">Edit</button></div><p>${safe(s.role)}${s.organization?' | '+safe(s.organization):''}</p><p class="delivery-muted">${safe(s.email)}</p><p class="delivery-muted">${safe(s.projectIds.map(id=>projects.find(p=>p.id===id)?.name||'Removed project').join(', '))}</p><p style="white-space:pre-wrap">${safe(s.notes)}</p></article>`).join('')||'<div class="delivery-panel">No stakeholders assigned. Add a person and select their projects.</div>');
@@ -2771,6 +2772,50 @@ function agentRunLinks(r){
   const links=[['Run log',r.runUrl],['Pull request',r.prUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
   return `${r.mode==='dry_run'?'Dry run':'Agent run'}: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${agentFailureText(r)?' | <span style="color:var(--red)">'+safe(agentFailureText(r))+'</span>':''}`;
 }
+/* -- REVISIONS: send a reviewer's or the requirements check's notes back to the Dev Agent --
+   The workflow runs on the existing hfh-agent/<key> branch and updates the same pull request. */
+const AGENT_MAX_REVISIONS=3;
+function reviseOffered(t){const d=t?.delivery,r=d?.agentRun;return !!r&&r.mode!=='dry_run'&&/^hfh-agent\/[a-z0-9]{8,40}$/.test(r.branch||'')&&!!d.prUrl&&!agentRunActive(r)&&d.prCheck?.state!=='merged'&&d.prCheck?.state!=='closed'&&(d.revisions||[]).length<AGENT_MAX_REVISIONS;}
+// Why a revision is worth sending now, or '' when it isn't.
+function reviseReason(t){
+  if(!reviseOffered(t))return '';const d=t.delivery;
+  if(d.reviewStatus==='changes_requested'&&d.reviewNotes)return 'The reviewer asked for changes.';
+  if(d.prCheck?.status==='completed'&&d.prCheck.conclusion==='failure')return 'The requirements check found problems.';
+  return '';
+}
+function buildRevisionBrief(t){
+  const d=t.delivery,parts=[];
+  if(d.reviewStatus==='changes_requested'&&d.reviewNotes)parts.push(`### Reviewer's notes (${members.find(m=>m.id===d.reviewer)?.name||'reviewer'})\n${d.reviewNotes}`);
+  if(d.prCheck?.conclusion==='failure'&&d.prCheck.report)parts.push(`### Requirements check report\n${d.prCheck.report.replace(/<!--[\s\S]*?-->/g,'').slice(0,4000)}`);
+  return `${buildAgentBrief(t)}\n\n## Revision requested (revision ${(d.revisions||[]).length+1})\nThis branch already has your earlier work on pull request ${d.prUrl}. Fix only the points below, keep everything else, and say in the summary how each point was addressed.\n\n${parts.join('\n\n')||'No notes were given.'}`;
+}
+async function sendRevision(t,opts={}){
+  if(!t)return;
+  const say=(m,k)=>{if(opts.fromInbox)deliveryNotice(m);else agentMsg(m,k);};
+  if(!reviseReason(t))return say('There is nothing to send: the agent needs reviewer notes or a failed requirements check on an open agent pull request.','error');
+  if(!agentApiAvailable())return say('Revisions need the hosted board on Vercel.','error');
+  const pass=localStorage.getItem(AGENT_PASS_KEY);
+  if(!pass)return say('Open the task and click Run Agent on GitHub once to enter the agent passphrase, then send the notes again.','error');
+  const d=t.delivery,old=d.agentRun;
+  say('Sending the notes to the Dev Agent...');const b=document.getElementById('d-revise');if(b)b.disabled=true;
+  let res,data;
+  try{
+    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo:old.repo,baseBranch:old.baseBranch,taskId:t.id,title:t.title,brief:buildRevisionBrief(t),mode:'claude',reviseBranch:old.branch})});
+    data=await res.json().catch(()=>({}));
+  }catch(e){if(b)b.disabled=false;return say('Could not reach the agent service: '+e.message,'error');}
+  if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);if(b)b.disabled=false;return say('The saved agent passphrase was not accepted. Open the task and run the agent once to enter it again.','error');}
+  if(!res.ok){if(b)b.disabled=false;return say('Revision not started: '+(data.error||'HTTP '+res.status),'error');}
+  const prev=clone(t),n=(d.revisions||[]).length+1;
+  d.revisions=[...(d.revisions||[]),{n,at:isoNow(),by:currentUser,runKey:data.runKey,notes:(d.reviewNotes||'').slice(0,2000),check:d.prCheck?.conclusion==='failure'}];
+  d.agentRun={key:data.runKey,mode:'claude',repo:data.repo||old.repo,baseBranch:old.baseBranch,branch:old.branch,revision:n,reviseOf:old.key,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:d.prUrl,conclusion:null,checkedAt:null,finishedAt:null,error:''};
+  d.agentStatus='queued';d.approval=null;d.reviewStatus='draft';d.submittedAt=null;
+  if(['ready','testing'].includes(t.status))t.status='inprogress';
+  const log=recordAgentRun(t,'claude_code',`Claude Code revision ${n} (${data.runKey}) on ${old.repo}`);log.externalKey=data.runKey;log.status='queued';saveAgentRuns();
+  recordEvent('task',t.id,'agent_revision_started',prev,t,{runKey:data.runKey,revision:n});
+  markDeliveryPending(t);save();renderAll();refreshOpenAgentForm(t);
+  say(`Revision ${n} started. The agent is updating the same pull request; this card updates by itself.`,'ok');
+  if(typeof setTimeout==='function')setTimeout(()=>pollAgentRuns(true),5000);
+}
 function renderAgentRunPanel(task){
   const el=document.getElementById('d-agent-run'),btn=document.getElementById('d-run-agent');if(!el||!btn)return;
   const r=task?.delivery?.agentRun,active=agentRunActive(r);
@@ -2778,6 +2823,8 @@ function renderAgentRunPanel(task){
   btn.disabled=active;
   el.innerHTML=r?`${agentRunLinks(r)}<br>Started by ${safe(r.startedBy||'Unknown')}, ${safe(new Date(r.startedAt).toLocaleString())}${r.checkedAt?' | Last checked '+safe(new Date(r.checkedAt).toLocaleTimeString()):''}${active?' <button type="button" class="btn btn-secondary btn-sm" onclick="pollAgentRuns(true)">Check Now</button>':''}`
     :'Runs Claude Code in GitHub Actions on the repository below. It opens a draft pull request and sends the result to the human reviewer.';
+  const why=reviseReason(task);
+  if(why)el.innerHTML+=`<div class="delivery-panel" style="margin-top:10px"><strong>${safe(why)}</strong><br><span class="delivery-muted">The Dev Agent can fix this on the same pull request (revision ${(task.delivery.revisions||[]).length+1} of ${AGENT_MAX_REVISIONS}). The reviewer still approves the result.</span><div class="delivery-actions" style="margin-top:8px"><button type="button" class="btn btn-primary btn-sm" id="d-revise" onclick="sendRevision(tasks.find(x=>x.id===editId))">Send notes to Dev Agent</button></div></div>`;
 }
 function agentMsg(text,kind=''){const el=document.getElementById('d-agent-msg');if(!el)return;el.textContent=text||'';el.style.color=kind==='error'?'var(--red)':kind==='ok'?'var(--green)':'';el.style.display=text?'block':'none';}
 function agentApiAvailable(){return typeof fetch==='function'&&typeof location!=='undefined'&&/^https?:$/.test(location.protocol);}
@@ -2826,7 +2873,7 @@ async function confirmAgentRun(){
   d.agentRun={key:data.runKey,mode:data.mode||mode,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
   d.agentStatus='queued';if(mode!=='dry_run')d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
   // The new run's branch replaces the previous run's links, so the card never shows a stale PR.
-  d.branch=data.branch||'';d.commit='';d.prUrl='';
+  d.branch=data.branch||'';d.commit='';d.prUrl='';d.revisions=[];
   // A new run replaces whatever was reviewed before.
   if(d.approval||d.reviewStatus!=='draft'){d.approval=null;d.reviewStatus='draft';d.submittedAt=null;d.reviewNotes='';}
   if(d.agentQuestion){d.reviewQuestion='';d.reviewKind='implementation';d.agentQuestion=false;}
@@ -2855,11 +2902,12 @@ function updateAgentRun(t,s,now){
   const note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:r.checkedAt,author:'Claude Code agent'});};
   if(s.pr){
     r.prUrl=s.pr.url;d.prUrl=s.pr.url;d.branch=s.pr.branch||r.branch;if(s.pr.sha)d.commit=s.pr.sha;
-    note('agent-pr-'+r.key,'pr',`Draft PR #${s.pr.number} opened by ${r.mode==='dry_run'?'a dry run (no AI)':'Claude Code'}`,s.pr.url);
+    note('agent-pr-'+r.key,'pr',r.revision?`Revision ${r.revision} pushed to PR #${s.pr.number} by Claude Code`:`Draft PR #${s.pr.number} opened by ${r.mode==='dry_run'?'a dry run (no AI)':'Claude Code'}`,s.pr.url);
     if(s.pr.summary)note('agent-summary-'+r.key,'note','Agent summary:\n'+String(s.pr.summary).slice(0,4000));
   }
   if(!AGENT_TERMINAL.includes(status))return true;
   r.finishedAt=r.checkedAt;
+  if(!(d.agentHistory||[]).some(h=>h.key===r.key))d.agentHistory=[...(d.agentHistory||[]),{key:r.key,mode:r.mode,revision:r.revision||0,startedAt:r.startedAt,finishedAt:r.finishedAt,status}].slice(-30);
   if(r.runUrl)note('agent-log-'+r.key,'note',`${r.mode==='dry_run'?'Dry run':'Agent run'} ${r.key.slice(0,8)} finished: ${s.conclusion||status}`,r.runUrl);
   if(d.reviewer){
     d.approval=null;d.reviewNotes='';d.submittedAt=r.finishedAt;d.reviewStatus='pending';
@@ -2976,7 +3024,7 @@ async function pollAgentRuns(force=false){
     for(const t of active){
       const r=t.delivery.agentRun;
       try{
-        const res=await fetch(`/api/agent-status?repo=${encodeURIComponent(r.repo)}&key=${encodeURIComponent(r.key)}`,{headers:{'x-agent-passphrase':pass},cache:'no-store'});
+        const res=await fetch(`/api/agent-status?repo=${encodeURIComponent(r.repo)}&key=${encodeURIComponent(r.key)}${r.revision?'&branch='+encodeURIComponent(r.branch):''}`,{headers:{'x-agent-passphrase':pass},cache:'no-store'});
         const data=await res.json().catch(()=>({}));
         if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);break;}
         if(!res.ok){r.error=data.error||('Status check failed (HTTP '+res.status+')');continue;}

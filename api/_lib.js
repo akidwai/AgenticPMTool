@@ -8,6 +8,7 @@ const BRANCH_RE = /^(?!.*\.\.)(?!\/)(?!.*\/\/)[A-Za-z0-9._\/-]{1,200}(?<![\/.])$
 const MAX_BRIEF = 60000;
 const MAX_TITLE = 200;
 const MODES = ['claude', 'dry_run'];
+const AGENT_BRANCH_RE = /^hfh-agent\/[a-z0-9]{8,40}$/;
 
 // Per-owner tokens: GITHUB_TOKEN_<OWNER> (owner upper-cased, other characters as _) is used for that
 // owner's repositories, e.g. GITHUB_TOKEN_HEALTHFORCEHUB for Healthforcehub/*. GITHUB_TOKEN covers the rest.
@@ -123,7 +124,7 @@ function boardStatus(run, pr) {
 }
 
 module.exports = {
-  RUN_KEY_RE, BRANCH_RE, MAX_BRIEF, MAX_TITLE, MODES,
+  RUN_KEY_RE, BRANCH_RE, AGENT_BRANCH_RE, MAX_BRIEF, MAX_TITLE, MODES,
   config, checkPass, ownerTokenName, tokenFor, parseRepo, isAllowed, newRunKey, agentBranch, runTitle,
   readBody, send, gh, ghError, boardStatus
 };
