@@ -2627,6 +2627,78 @@ function routeTicket(id,route,opts={}){
 }
 function dismissTicket(id,note){const t=tickets.find(x=>x.id===id);if(!t||t.status==='routed')return 'Only open tickets can be dismissed.';if(!String(note||'').trim())return 'Add a short note saying why it is dismissed (duplicate, not a bug, answered by support...).';t.status='dismissed';t.routing={decision:'dismissed',note:String(note).trim(),by:currentUser,at:new Date().toISOString()};saveTicket(t);return '';}
 function reopenTicket(id){const t=tickets.find(x=>x.id===id);if(!t||t.status!=='dismissed')return;t.status='scored';t.routing=null;rescoreTicket(t);saveTicket(t);}
+/* -- SIMILAR TICKETS AND RECURRING PROBLEMS --
+   Plain TF-IDF word matching in the browser (no AI, nothing sent anywhere), so the reasons are visible.
+   A ticket for a problem that already has a task can be linked to it: one fix closes them all, and the
+   intake API reports that task's progress for every linked ticket. */
+const SIM_MIN=0.35,SIM_WINDOW_DAYS=120,RECUR_DAYS=30;
+const SIM_STOP=new Set('the and for are but not you all any can had her was one our out has have this that with from they will what when your which their there been were than then them into some more also just only over such very after before about when while where shows show does doesnt dont cant wont page app user users please thanks thank hello team issue problem error get gets got still again every each would could should click clicked'.split(' '));
+let simCache=null,ticketClusterView=null;
+function simTokens(t){
+  const words=(String(t.title||'')+' '+String(t.title||'')+' '+[t.description,t.steps,t.actual,t.module].filter(Boolean).join(' ')).toLowerCase().match(/[a-z][a-z0-9]{2,}/g)||[];
+  return words.filter(w=>!SIM_STOP.has(w)).map(w=>w.replace(/(ing|ed|es|s)$/,'')).filter(w=>w.length>2);
+}
+function simIndex(){
+  const sig=tickets.length+'|'+tickets.reduce((m,t)=>t.updatedAt>m?t.updatedAt:m,'');
+  if(simCache&&simCache.sig===sig)return simCache;
+  const since=Date.now()-SIM_WINDOW_DAYS*864e5,pool=tickets.filter(t=>t.status!=='dismissed'&&Date.parse(t.receivedAt||t.updatedAt||0)>=since).slice(0,500);
+  const tf=new Map(),df=new Map();
+  for(const t of pool){const c=new Map();for(const w of simTokens(t))c.set(w,(c.get(w)||0)+1);tf.set(t.id,c);for(const w of c.keys())df.set(w,(df.get(w)||0)+1);}
+  const N=pool.length||1,vec=new Map();
+  for(const [id,c] of tf){const v=new Map();let n=0;for(const [w,k] of c){const x=(1+Math.log(k))*Math.log(1+N/df.get(w));v.set(w,x);n+=x*x;}n=Math.sqrt(n)||1;for(const [w,x] of v)v.set(w,x/n);vec.set(id,v);}
+  return simCache={sig,pool,vec};
+}
+function simScore(a,b){if(!a||!b)return 0;let s=0;const [x,y]=a.size<b.size?[a,b]:[b,a];for(const [w,v] of x){const u=y.get(w);if(u)s+=v*u;}return s;}
+// Up to 5 tickets that look like the same problem, best match first.
+function similarTickets(t,min=SIM_MIN){
+  const ix=simIndex(),v=ix.vec.get(t.id);if(!v)return [];
+  return ix.pool.filter(x=>x.id!==t.id).map(x=>({t:x,sim:simScore(v,ix.vec.get(x.id))})).filter(r=>r.sim>=min).sort((a,b)=>b.sim-a.sim).slice(0,5);
+}
+// Groups of 2+ similar tickets received in the last RECUR_DAYS days, biggest first.
+function ticketClusters(days=RECUR_DAYS){
+  const ix=simIndex(),since=Date.now()-days*864e5,list=ix.pool.filter(t=>Date.parse(t.receivedAt||t.updatedAt||0)>=since);
+  const parent=new Map(list.map(t=>[t.id,t.id])),find=x=>{while(parent.get(x)!==x){parent.set(x,parent.get(parent.get(x)));x=parent.get(x);}return x;};
+  for(let i=0;i<list.length;i++)for(let j=i+1;j<list.length;j++)if(simScore(ix.vec.get(list[i].id),ix.vec.get(list[j].id))>=SIM_MIN)parent.set(find(list[i].id),find(list[j].id));
+  const groups=new Map();for(const t of list){const r=find(t.id);if(!groups.has(r))groups.set(r,[]);groups.get(r).push(t);}
+  return [...groups.values()].filter(g=>g.length>1).map(g=>{
+    g.sort((a,b)=>String(b.receivedAt).localeCompare(String(a.receivedAt)));
+    const routed=g.find(t=>t.status==='routed'&&t.routing?.taskId),task=routed&&tasks.find(x=>x.id===routed.routing.taskId);
+    return {ids:g.map(t=>t.id),title:(routed||g[g.length-1]).title,count:g.length,open:g.filter(t=>t.status==='new'||t.status==='scored').length,
+      customers:new Set(g.map(t=>t.customer||t.reporter?.email||t.reporter?.name).filter(Boolean)).size,latest:g[0].receivedAt,task,modules:[...new Set(g.map(t=>t.module).filter(Boolean))]};
+  }).sort((a,b)=>b.count-a.count||String(b.latest).localeCompare(String(a.latest)));
+}
+function recurringPanel(){
+  const top=ticketClusters().slice(0,5);if(!top.length)return '';
+  return `<details class="delivery-panel recurring" open><summary><strong>Recurring problems</strong> <span class="delivery-muted">· last ${RECUR_DAYS} days · ${top.length} group${top.length>1?'s':''} of similar tickets</span></summary><ol class="recurring-list">${top.map((c,i)=>`<li><div><strong>${safe(c.title)}</strong><br><span class="delivery-muted">${c.count} tickets${c.customers?` from ${c.customers} reporter${c.customers>1?'s':''}`:''}${c.modules.length?' · '+safe(c.modules.join(', ')):''}${c.open?` · ${c.open} awaiting decision`:''}${c.task?` · task: ${safe(STAT_LBL[c.task.status]||c.task.status)}`:' · no task yet'}</span></div><button class="btn btn-secondary btn-sm" onclick="showTicketCluster(${i})">Show tickets</button></li>`).join('')}</ol></details>`;
+}
+function showTicketCluster(i){const c=ticketClusters().slice(0,5)[i];if(!c)return;ticketClusterView={ids:c.ids,title:c.title};renderTickets();}
+function similarBlock(t){
+  if(t.status==='dismissed')return '';
+  const sim=similarTickets(t);if(!sim.length)return '';
+  const open=t.status==='new'||t.status==='scored',blocked=!!t.score?.blocked?.length;
+  const rows=sim.map(({t:x,sim:v})=>{
+    const task=x.status==='routed'&&x.routing?.taskId&&tasks.find(k=>k.id===x.routing.taskId);
+    const canLink=open&&task&&task.status!=='done'&&!(blocked&&x.routing.decision==='agent');
+    return `<li><span class="delivery-chip">${Math.round(v*100)}% alike</span> ${safe(x.title)} <span class="delivery-muted">· ${safe(x.source)}${x.externalId?' '+safe(x.externalId):''} · ${safe(x.status)}${task?' · task '+safe(STAT_LBL[task.status]||task.status):''}</span>${canLink?` <button class="btn btn-secondary btn-sm" data-link-ticket="${safe(t.id)}" data-link-to="${safe(x.id)}">Link to its task</button>`:''}</li>`;
+  }).join('');
+  return `<details class="delivery-details sim-tickets"><summary>${sim.length} similar ticket${sim.length>1?'s':''}${sim.some(r=>r.t.status==='routed')?' (one already has a task)':''}</summary><ul class="sim-list">${rows}</ul><p class="delivery-muted">Matched on shared words in the title and description. Check before linking.</p></details>`;
+}
+// Routes an open ticket to the task already created for a similar ticket. Returns '' or an error.
+function linkTicketToTask(id,otherId){
+  const t=tickets.find(x=>x.id===id),o=tickets.find(x=>x.id===otherId);
+  if(!t||!o)return 'Ticket not found.';
+  if(!(t.status==='new'||t.status==='scored'))return 'Only tickets awaiting a decision can be linked.';
+  const task=o.routing?.taskId&&tasks.find(x=>x.id===o.routing.taskId);
+  if(!task)return 'That ticket has no task to link to.';
+  if(task.status==='done')return 'That task is already done. Route this ticket on its own instead.';
+  if(!t.score)rescoreTicket(t);
+  if(t.score.blocked.length&&o.routing.decision==='agent')return 'This ticket mentions patient data, security or an outage, so it can\'t join a Dev Agent task.';
+  const at=new Date().toISOString();
+  t.status='routed';t.routing={decision:o.routing.decision,recommended:t.score.recommendation,score:t.score.value,overridden:false,note:`Same problem as "${o.title}"`,by:currentUser,at,taskId:task.id,linkedTo:o.id};
+  const prev=clone(task);task.delivery.linkedTickets=[...new Set([...(task.delivery.linkedTickets||[]),t.id])];
+  markDeliveryPending(task);recordEvent('task',task.id,'ticket_linked',prev,task,{ticketId:t.id});save();
+  saveTicket(t);return '';
+}
 /* Support Tickets tab UI */
 let ticketQuery='';
 function ticketScoreClass(t){if(!t.score)return '';if(t.score.blocked.length)return 'blocked';return t.score.recommendation==='agent'?'agent':'human';}
@@ -2642,30 +2714,33 @@ function renderTickets(){
   el.innerHTML=`<div class="delivery-row"><h2>Support Tickets</h2><div class="delivery-actions"><button class="btn btn-secondary" onclick="openTicketEmail()">From email</button><button class="btn btn-secondary" onclick="openTicketImport()">Import .md</button><button class="btn btn-secondary" onclick="openTicketSettings()">Scoring</button><button class="btn btn-primary" onclick="openTicketEditor()">+ Ticket</button></div></div>
   <p class="delivery-muted">Each ticket is scored for how safely a Dev Agent could fix it (0–100, agent at ${safe(ticketSettings.threshold)} or above). A person confirms or overrides every assignment.${ticketsCloudReady?'':' Tickets are saved on this device only until support_tickets.sql is applied.'}</p>
   <div class="ticket-bar"><div class="ticket-tabs" role="tablist">${[['open',`Awaiting decision (${open.length})`],['routed','Routed'],['dismissed','Dismissed'],['all','All']].map(([k,l])=>`<button role="tab" aria-selected="${ticketFilter===k}" class="ticket-tab${ticketFilter===k?' on':''}" onclick="ticketFilter='${k}';renderTickets()">${l}</button>`).join('')}</div><input id="ticket-search" class="search" placeholder="Search tickets" aria-label="Search tickets" value="${safe(ticketQuery)}" oninput="ticketQuery=this.value;renderTicketList()"><span class="delivery-muted">${agentN} recommended for the Dev Agent · ${open.length-agentN} for developers</span></div>
-  <div id="ticket-list"></div>`;
+  ${recurringPanel()}<div id="ticket-list"></div>`;
   renderTicketList();
 }
 function renderTicketList(){
   const el=document.getElementById('ticket-list');if(!el)return;
   const q=ticketQuery.trim().toLowerCase();
-  const list=tickets.filter(t=>(ticketFilter==='all'||(ticketFilter==='open'?(t.status==='new'||t.status==='scored'):t.status===ticketFilter))&&(!activeProjectId||t.projectId===activeProjectId||!t.projectId)&&(!q||ticketText(t).toLowerCase().includes(q)||(t.reporter?.name||'').toLowerCase().includes(q)||(t.reporter?.email||'').toLowerCase().includes(q)));
-  el.innerHTML=list.map(ticketCard).join('')||`<div class="delivery-panel">${tickets.length?'No tickets match this view.':'No tickets yet. Add one with + Ticket, paste an email with From email, or import a Markdown file.'}</div>`;
+  const cluster=ticketClusterView?new Set(ticketClusterView.ids):null;
+  const list=tickets.filter(t=>cluster?cluster.has(t.id):(ticketFilter==='all'||(ticketFilter==='open'?(t.status==='new'||t.status==='scored'):t.status===ticketFilter))&&(!activeProjectId||t.projectId===activeProjectId||!t.projectId)&&(!q||ticketText(t).toLowerCase().includes(q)||(t.reporter?.name||'').toLowerCase().includes(q)||(t.reporter?.email||'').toLowerCase().includes(q)));
+  el.innerHTML=(cluster?`<div class="delivery-panel cluster-bar"><strong>Showing ${list.length} similar tickets: "${safe(ticketClusterView.title)}"</strong> <button class="btn btn-secondary btn-sm" onclick="ticketClusterView=null;renderTickets()">Show all tickets</button></div>`:'')+list.map(ticketCard).join('')||`<div class="delivery-panel">${tickets.length?'No tickets match this view.':'No tickets yet. Add one with + Ticket, paste an email with From email, or import a Markdown file.'}</div>`;
   el.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
   el.querySelectorAll('[data-route]').forEach(b=>b.onclick=()=>{const id=b.dataset.ticket,err=routeTicket(id,b.dataset.route,{assignee:document.getElementById('tk-assignee-'+id)?.value,reviewer:document.getElementById('tk-reviewer-'+id)?.value,note:document.getElementById('tk-note-'+id)?.value});if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderAll();});
+  el.querySelectorAll('[data-link-ticket]').forEach(b=>b.onclick=()=>{const err=linkTicketToTask(b.dataset.linkTicket,b.dataset.linkTo);if(err){const m=document.getElementById('tk-msg-'+b.dataset.linkTicket);if(m){m.textContent=err;m.style.display='block';}else deliveryNotice(err);}else renderAll();});
   el.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>{const id=b.dataset.dismiss,err=dismissTicket(id,document.getElementById('tk-note-'+id)?.value);if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderTickets();});
 }
 function ticketCard(t){
   const s=t.score,cls=ticketScoreClass(t),rec=s?.recommendation,p=projects.find(p=>p.id===t.projectId);
   const meta=[t.source,t.reporter?.name||t.reporter?.email,t.receivedAt&&new Date(t.receivedAt).toLocaleDateString(),t.priority,p?.name||t.projectName,t.module].filter(Boolean).map(safe).join(' · ');
   const dup=(t.status==='new'||t.status==='scored')&&ticketDuplicate(t);
-  const decided=t.status==='routed'?`<p class="ticket-decided">Routed to <strong>${safe(ROUTE_LABEL[t.routing.decision])}</strong> by ${safe(t.routing.by)} on ${safe(new Date(t.routing.at).toLocaleDateString())}${t.routing.overridden?` (overrode ${safe(ROUTE_LABEL[t.routing.recommended])}: ${safe(t.routing.note)})`:''}. <button class="btn btn-secondary btn-sm" data-open-work="${safe(t.routing.taskId)}">Open work item</button></p>`
+  const decided=t.status==='routed'?`<p class="ticket-decided">${t.routing.linkedTo?'Linked to the existing task for the same problem; routed':'Routed'} to <strong>${safe(ROUTE_LABEL[t.routing.decision])}</strong> by ${safe(t.routing.by)} on ${safe(new Date(t.routing.at).toLocaleDateString())}${t.routing.overridden?` (overrode ${safe(ROUTE_LABEL[t.routing.recommended])}: ${safe(t.routing.note)})`:''}. <button class="btn btn-secondary btn-sm" data-open-work="${safe(t.routing.taskId)}">Open work item</button></p>`
     :t.status==='dismissed'?`<p class="ticket-decided">Dismissed by ${safe(t.routing?.by)}: ${safe(t.routing?.note)} <button class="btn btn-secondary btn-sm" onclick="reopenTicket('${safe(t.id)}');renderTickets()">Reopen</button></p>`
     :`<div class="ticket-decide"><div class="form-row"><div class="form-group"><label for="tk-assignee-${safe(t.id)}">Developer (owner)</label><select id="tk-assignee-${safe(t.id)}"><option value="">Choose developer</option>${members.map(m=>`<option value="${safe(m.name)}">${safe(m.name)}</option>`).join('')}</select></div><div class="form-group"><label for="tk-reviewer-${safe(t.id)}">Reviewer for agent work</label><select id="tk-reviewer-${safe(t.id)}">${memberOptions('','Choose reviewer')}</select></div></div>
       <div class="form-group"><label for="tk-note-${safe(t.id)}">Note${rec?` (required to override or dismiss)`:''}</label><input id="tk-note-${safe(t.id)}" type="text" placeholder="Why, in a sentence"></div>
       <p class="ticket-msg" id="tk-msg-${safe(t.id)}" role="alert"></p>
       <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
   return `<article class="delivery-panel ticket ${cls}"><div class="ticket-head"><div class="ticket-score ${cls}" title="Agent suitability score"><b>${s?s.value:'–'}</b><span>${s?'/ 100':'unscored'}</span></div><div class="ticket-main"><h3>${safe(t.title)}</h3><p class="delivery-muted">${meta}${t.sourceUrl&&httpUrl(t.sourceUrl)?` · <a href="${safe(t.sourceUrl)}" target="_blank" rel="noopener noreferrer">Original ticket</a>`:''}</p>
-    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}</p></div></div>
+    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}${t.routing?.linkedTo?` <span class="delivery-chip">Linked to an existing task</span>`:''}</p></div></div>
+    ${similarBlock(t)}
     <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
     ${decided}</article>`;
 }
@@ -2735,7 +2810,7 @@ function saveTicketSettingsForm(){const s=readTicketSettingsForm();if(typeof s==
 function resetTicketSettings(){ticketSettings=defaultTicketSettings();openTicketSettings();}
 function installTicketsUI(){
   const css=document.createElement('style');
-  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}.tks-rule input[type=number],.tks-rule input[type=text]{width:100%;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;color:var(--text);font-family:inherit;font-size:.85rem;outline:none}.tks-rule input[type=number]:focus,.tks-rule input[type=text]:focus{border-color:var(--accent)}.tks-rule.tks-block input[type=text]{grid-column:2/-1}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.tks-rule.tks-block input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
+  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}.recurring summary{cursor:pointer}.recurring-list{margin:10px 0 0 18px}.recurring-list li{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--border)}.sim-tickets{margin-top:10px}.sim-list{list-style:none;padding:0;margin:0 0 6px}.sim-list li{padding:4px 0;font-size:.85rem}.cluster-bar{display:flex;gap:10px;align-items:center;justify-content:space-between}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}.tks-rule input[type=number],.tks-rule input[type=text]{width:100%;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;color:var(--text);font-family:inherit;font-size:.85rem;outline:none}.tks-rule input[type=number]:focus,.tks-rule input[type=text]:focus{border-color:var(--accent)}.tks-rule.tks-block input[type=text]{grid-column:2/-1}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.tks-rule.tks-block input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
   document.head.appendChild(css);
   const tab=document.createElement('div');tab.className='tab';tab.innerHTML='Support Tickets <span id="ticket-count"></span>';tab.onclick=()=>switchTab('tickets');document.querySelector('.tabs').appendChild(tab);
   const view=document.createElement('div');view.id='tickets-view';view.className='delivery-view';document.getElementById('reviews-view').after(view);
