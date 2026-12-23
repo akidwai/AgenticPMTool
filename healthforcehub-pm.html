@@ -1098,7 +1098,7 @@ function getFiltered(){
 let currentTab='projects';
 function switchTab(tab){
   currentTab=tab;
-  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews','tickets'];
+  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews','tickets','scorecard'];
   document.querySelectorAll('.tab').forEach((el,i)=>el.classList.toggle('active',tabNames[i]===tab));
   tabNames.forEach(v=>{document.getElementById(v+'-view').style.display=v===tab?'block':'none';});
   const tb=document.getElementById('main-toolbar'), btn=document.getElementById('new-task-btn');
@@ -1107,6 +1107,7 @@ function switchTab(tab){
   else if(tab==='stakeholders'){tb.style.display='flex';btn.textContent='+ Stakeholder';btn.onclick=()=>openStakeholder();}
   else if(tab==='reviews'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
   else if(tab==='hierarchy'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
+  else if(tab==='scorecard'){tb.style.display='none';btn.textContent='+ New Task';btn.onclick=()=>openModal();}
   else if(tab==='tickets'){tb.style.display='none';btn.textContent='+ Ticket';btn.onclick=()=>openTicketEditor();}
   else{tb.style.display='flex';btn.textContent='+ New Task';btn.onclick=()=>openModal();}
   renderAll();
@@ -1122,6 +1123,7 @@ function renderAll(){
   renderProjects(); renderBoard(); renderList(); renderStats(); renderTeam();
   renderDeliveryViews();
   renderTickets();
+  renderScorecard();
 }
 
 function populateProjectFilter(){
@@ -2627,6 +2629,76 @@ function routeTicket(id,route,opts={}){
 }
 function dismissTicket(id,note){const t=tickets.find(x=>x.id===id);if(!t||t.status==='routed')return 'Only open tickets can be dismissed.';if(!String(note||'').trim())return 'Add a short note saying why it is dismissed (duplicate, not a bug, answered by support...).';t.status='dismissed';t.routing={decision:'dismissed',note:String(note).trim(),by:currentUser,at:new Date().toISOString()};saveTicket(t);return '';}
 function reopenTicket(id){const t=tickets.find(x=>x.id===id);if(!t||t.status!=='dismissed')return;t.status='scored';t.routing=null;rescoreTicket(t);saveTicket(t);}
+/* -- AGENT SCORECARD: how well the Dev Agent is doing, and whether ticket scores predict it --
+   Built from each task's agent run history, review decisions and revisions (all synced with the task). */
+let scorecardDays=90;
+function agentRunsOf(t){
+  const d=t.delivery||{},h=[...(d.agentHistory||[])],r=d.agentRun;
+  if(r&&AGENT_TERMINAL.includes(r.status)&&!h.some(x=>x.key===r.key))h.push({key:r.key,mode:r.mode,revision:r.revision||0,startedAt:r.startedAt,finishedAt:r.finishedAt,status:r.status,failure:r.status==='failed'?String(agentFailureText(r)||r.error||'').slice(0,160):''});
+  return h;
+}
+// The first implementation decision after the agent's first finished run: approved first time or not.
+function firstReview(t){
+  const d=t.delivery||{},rh=(d.reviewHistory||[]).filter(x=>x.decision==='approved'||x.decision==='changes_requested');
+  if(rh.length)return rh[0].decision;
+  if(d.approval&&!(d.revisions||[]).length)return 'approved';
+  if((d.revisions||[]).length)return 'changes_requested';
+  return '';
+}
+function median(a){if(!a.length)return null;const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2;}
+function fmtDuration(ms){if(ms==null)return '–';const m=Math.round(ms/6e4);return m<60?m+' min':m<2880?(m/60).toFixed(1)+' h':Math.round(m/1440)+' days';}
+function scorecardData(days=scorecardDays,now=Date.now()){
+  const since=days?now-days*864e5:0,inWin=x=>Date.parse(x||0)>=since;
+  const agentTasks=tasks.filter(t=>agentRunsOf(t).length);
+  const runs=agentTasks.flatMap(t=>agentRunsOf(t).map(r=>({...r,taskId:t.id}))).filter(r=>inWin(r.startedAt));
+  const real=runs.filter(r=>r.mode!=='dry_run'),dry=runs.length-real.length;
+  const done=real.filter(r=>r.status==='completed'),failed=real.filter(r=>r.status==='failed'),nochange=real.filter(r=>r.status==='needs_human');
+  const firstRuns=real.filter(r=>!r.revision);
+  const toPr=median(done.filter(r=>r.finishedAt).map(r=>Date.parse(r.finishedAt)-Date.parse(r.startedAt)).filter(x=>x>=0));
+  const reviewed=agentTasks.filter(t=>agentRunsOf(t).some(r=>r.mode!=='dry_run'&&inWin(r.startedAt))).map(t=>({t,first:firstReview(t),revisions:(t.delivery.revisions||[]).length})).filter(x=>x.first);
+  const firstPass=reviewed.filter(x=>x.first==='approved').length;
+  // Score bands for tickets routed to the agent.
+  const th=Number(ticketSettings.threshold)||70,bands=[[0,th-1,'Below threshold (overrides)'],[th,Math.min(th+9,100),''],[th+10,Math.min(th+19,100),''],[th+20,100,'']].filter(b=>b[0]<=b[1]);
+  const bandRows=bands.map(([lo,hi,label])=>{
+    const rows=reviewed.filter(x=>{const tk=tickets.find(k=>k.id===x.t.delivery.ticketId);const v=tk?.routing?.score??tk?.score?.value;return tk&&v!=null&&v>=lo&&v<=hi;});
+    const failedTasks=agentTasks.filter(t=>{const tk=tickets.find(k=>k.id===t.delivery.ticketId);const v=tk?.routing?.score??tk?.score?.value;return tk&&v!=null&&v>=lo&&v<=hi&&agentRunsOf(t).some(r=>r.mode!=='dry_run'&&r.status==='failed'&&inWin(r.startedAt));}).length;
+    return {lo,hi,label:label||`${lo}–${hi}`,n:rows.length,firstPass:rows.filter(x=>x.first==='approved').length,failedTasks};
+  });
+  const reasons={};failed.forEach(r=>{const k=(r.failure||'No reason recorded').replace(/\s+/g,' ').slice(0,90);reasons[k]=(reasons[k]||0)+1;});
+  const weeks=[];for(let i=7;i>=0;i--){const end=now-i*7*864e5,start=end-7*864e5;const w=real.filter(r=>{const x=Date.parse(r.startedAt);return x>=start&&x<end;});weeks.push({start,ok:w.filter(r=>r.status==='completed').length,bad:w.filter(r=>r.status!=='completed').length});}
+  return {days,th,real:real.length,dry,done:done.length,failed:failed.length,nochange:nochange.length,firstRuns:firstRuns.length,revisionRuns:real.length-firstRuns.length,toPr,
+    reviewed:reviewed.length,firstPass,avgRevisions:reviewed.length?reviewed.reduce((a,x)=>a+x.revisions,0)/reviewed.length:0,bands:bandRows,reasons:Object.entries(reasons).sort((a,b)=>b[1]-a[1]).slice(0,5),weeks,
+    suggestion:thresholdSuggestion(bandRows,th)};
+}
+// A cautious, explainable suggestion; needs at least 5 reviewed agent tasks in a band.
+function thresholdSuggestion(bands,th){
+  const MIN=5,lowest=bands.find(b=>b.lo===th);
+  if(!lowest||lowest.n<MIN)return {kind:'wait',text:`Not enough data yet. Suggestions start once ${MIN} agent tasks scored ${lowest?lowest.label:th+'+'} have been reviewed (${lowest?lowest.n:0} so far).`};
+  const rate=lowest.firstPass/lowest.n;
+  if(rate<0.5)return {kind:'raise',to:Math.min(th+10,95),text:`Only ${Math.round(rate*100)}% of agent tasks scored ${lowest.label} were approved first time. Consider raising the threshold to ${Math.min(th+10,95)}.`};
+  if(rate>=0.85&&lowest.n>=8)return {kind:'lower',to:Math.max(th-5,40),text:`${Math.round(rate*100)}% of agent tasks scored ${lowest.label} were approved first time. You could try lowering the threshold to ${Math.max(th-5,40)} and keep watching this band.`};
+  return {kind:'keep',text:`${Math.round(rate*100)}% of agent tasks scored ${lowest.label} were approved first time. The threshold of ${th} looks right.`};
+}
+function pct(a,b){return b?Math.round(a/b*100)+'%':'–';}
+function renderScorecard(){
+  const el=document.getElementById('scorecard-view');if(!el||el.style.display==='none')return;
+  const x=scorecardData(),max=Math.max(1,...x.weeks.map(w=>w.ok+w.bad));
+  const tile=(label,value,sub='')=>`<div class="sc-tile"><span>${label}</span><b>${value}</b><small>${sub}</small></div>`;
+  el.innerHTML=`<div class="delivery-row"><h2>Agent Scorecard</h2><label class="delivery-muted" for="sc-days">Period</label><select id="sc-days" onchange="scorecardDays=Number(this.value);renderScorecard()">${[[30,'Last 30 days'],[90,'Last 90 days'],[0,'All time']].map(([v,l])=>`<option value="${v}"${v===x.days?' selected':''}>${l}</option>`).join('')}</select></div>
+  <p class="delivery-muted">How the Dev Agent is doing on real runs (dry runs excluded${x.dry?`: ${x.dry} in this period`:''}), and whether ticket scores predict good results.</p>
+  <div class="sc-tiles">${tile('Agent runs',x.real,`${x.firstRuns} new · ${x.revisionRuns} revisions`)}${tile('Pull request ready',pct(x.done,x.real),`${x.done} of ${x.real}`)}${tile('Failed',pct(x.failed,x.real),`${x.failed} failed · ${x.nochange} no changes`)}${tile('Median time to pull request',fmtDuration(x.toPr))}${tile('Approved first time',pct(x.firstPass,x.reviewed),`${x.firstPass} of ${x.reviewed} reviewed`)}${tile('Revisions per task',x.reviewed?x.avgRevisions.toFixed(1):'–','reviewer or check asked for changes')}</div>
+  <div class="sc-grid"><section class="delivery-panel"><h3>Do ticket scores predict success?</h3><table class="list-table"><thead><tr><th>Ticket score</th><th>Reviewed agent tasks</th><th>Approved first time</th><th>Tasks with a failed run</th></tr></thead><tbody>${x.bands.map(b=>`<tr><td>${safe(b.label)}</td><td>${b.n}</td><td>${pct(b.firstPass,b.n)}</td><td>${b.failedTasks}</td></tr>`).join('')}</tbody></table>
+    <p class="sc-suggest sc-${x.suggestion.kind}">${safe(x.suggestion.text)}</p>${x.suggestion.to!=null?`<button class="btn btn-secondary btn-sm" onclick="switchTab('tickets');openTicketSettings()">Open scoring settings</button>`:''}</section>
+  <section class="delivery-panel"><h3>Runs per week</h3><div class="sc-bars" role="img" aria-label="Agent runs per week, last 8 weeks">${x.weeks.map(w=>`<div class="sc-bar" title="${new Date(w.start).toLocaleDateString()}: ${w.ok} ready, ${w.bad} not"><i style="height:${w.bad/max*100}%" class="bad"></i><i style="height:${w.ok/max*100}%" class="ok"></i><span>${new Date(w.start).toLocaleDateString(undefined,{month:'short',day:'numeric'})}</span></div>`).join('')}</div><p class="delivery-muted"><span class="sc-key ok"></span> pull request ready <span class="sc-key bad"></span> failed or no changes</p>
+    <h3 style="margin-top:14px">Most common failure reasons</h3>${x.reasons.length?`<ul class="sc-reasons">${x.reasons.map(([k,n])=>`<li><b>${n}×</b> ${safe(k)}</li>`).join('')}</ul>`:'<p class="delivery-muted">No failed runs in this period.</p>'}</section></div>`;
+}
+function installScorecardUI(){
+  const css=document.createElement('style');
+  css.textContent=`.sc-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0}.sc-tile{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:4px}.sc-tile span{font-size:.75rem;color:var(--muted)}.sc-tile b{font-size:1.5rem}.sc-tile small{font-size:.72rem;color:var(--muted)}.sc-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px}.sc-suggest{margin:12px 0 8px;padding:10px;border-radius:8px;background:var(--surface2);font-size:.85rem}.sc-raise{border-left:3px solid var(--yellow)}.sc-lower{border-left:3px solid #2dd4bf}.sc-keep{border-left:3px solid var(--green)}.sc-wait{border-left:3px solid var(--border)}.sc-bars{display:flex;align-items:flex-end;gap:8px;height:140px;padding-top:6px}.sc-bar{flex:1;height:100%;display:flex;flex-direction:column-reverse;position:relative;padding-bottom:18px}.sc-bar i{display:block;width:100%}.sc-bar i.ok{background:#2dd4bf;border-radius:4px 4px 0 0}.sc-bar i.bad{background:var(--red);opacity:.75}.sc-bar span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:.62rem;color:var(--muted)}.sc-key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 8px}.sc-key.ok{background:#2dd4bf}.sc-key.bad{background:var(--red)}.sc-reasons{list-style:none;padding:0;font-size:.85rem}.sc-reasons li{padding:4px 0}@media(max-width:800px){.sc-grid{grid-template-columns:minmax(0,1fr)}}`;
+  document.head.appendChild(css);
+  const tab=document.createElement('div');tab.className='tab';tab.textContent='Agent Scorecard';tab.onclick=()=>switchTab('scorecard');document.querySelector('.tabs').appendChild(tab);
+  const view=document.createElement('div');view.id='scorecard-view';view.className='delivery-view';view.style.display='none';document.getElementById('tickets-view').after(view);
+}
 /* -- SIMILAR TICKETS AND RECURRING PROBLEMS --
    Plain TF-IDF word matching in the browser (no AI, nothing sent anywhere), so the reasons are visible.
    A ticket for a problem that already has a task can be linked to it: one fix closes them all, and the
@@ -2982,7 +3054,7 @@ function updateAgentRun(t,s,now){
   }
   if(!AGENT_TERMINAL.includes(status))return true;
   r.finishedAt=r.checkedAt;
-  if(!(d.agentHistory||[]).some(h=>h.key===r.key))d.agentHistory=[...(d.agentHistory||[]),{key:r.key,mode:r.mode,revision:r.revision||0,startedAt:r.startedAt,finishedAt:r.finishedAt,status}].slice(-30);
+  if(!(d.agentHistory||[]).some(h=>h.key===r.key))d.agentHistory=[...(d.agentHistory||[]),{key:r.key,mode:r.mode,revision:r.revision||0,startedAt:r.startedAt,finishedAt:r.finishedAt,status,failure:status==='failed'?String(agentFailureText(r)||r.error||'').slice(0,160):''}].slice(-30);
   if(r.runUrl)note('agent-log-'+r.key,'note',`${r.mode==='dry_run'?'Dry run':'Agent run'} ${r.key.slice(0,8)} finished: ${s.conclusion||status}`,r.runUrl);
   if(d.reviewer){
     d.approval=null;d.reviewNotes='';d.submittedAt=r.finishedAt;d.reviewStatus='pending';
@@ -3120,6 +3192,7 @@ async function pollAgentRuns(force=false){
 installDeliveryUI();
 installImportUI();
 installTicketsUI();
+installScorecardUI();
 loadTicketsLocal();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
