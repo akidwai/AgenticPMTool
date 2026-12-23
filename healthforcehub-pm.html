@@ -2620,7 +2620,7 @@ function routeTicket(id,route,opts={}){
   const reviewer=members.find(m=>m.id===opts.reviewer);
   const task=normalizeTask({id:uid(),title:t.title,desc:ticketToTaskDescription(t),module:t.module,status:'ready',priority:t.priority,
     assignee:route==='human'?opts.assignee:(opts.assignee||reviewer?.name||''),due:'',progress:0,storyPoints:0,sprintId:'',projectId:t.projectId||'',notes:t.notes||'',blockedBy:[],comments:[],
-    delivery:{...defaultDelivery(),type:'task',reviewer:opts.reviewer||'',objective:t.title,criteria:t.criteria||'The problem described in the ticket no longer occurs.',files:t.files||'',repoUrl:t.repoUrl||'',
+    delivery:{...defaultDelivery(),type:'task',reviewer:opts.reviewer||'',objective:t.brief?.objective||t.title,criteria:t.brief?.criteria?.length?t.brief.criteria.join('\n'):(t.criteria||'The problem described in the ticket no longer occurs.'),files:t.brief?.files?.length?t.brief.files.join('\n'):(t.files||''),constraints:t.brief?.constraints||'',repoUrl:t.repoUrl||'',
       agentOwner:route==='agent'?'Claude Code (GitHub Actions)':'',ticketId:t.id,route}});
   const issue=validateWorkItem(task);if(issue)return issue;
   tasks.push(task);markDeliveryPending(task);recordEvent('task',task.id,'created_from_ticket',null,task,{ticketId:t.id,route,overridden});save();
@@ -2629,6 +2629,87 @@ function routeTicket(id,route,opts={}){
 }
 function dismissTicket(id,note){const t=tickets.find(x=>x.id===id);if(!t||t.status==='routed')return 'Only open tickets can be dismissed.';if(!String(note||'').trim())return 'Add a short note saying why it is dismissed (duplicate, not a bug, answered by support...).';t.status='dismissed';t.routing={decision:'dismissed',note:String(note).trim(),by:currentUser,at:new Date().toISOString()};saveTicket(t);return '';}
 function reopenTicket(id){const t=tickets.find(x=>x.id===id);if(!t||t.status!=='dismissed')return;t.status='scored';t.routing=null;rescoreTicket(t);saveTicket(t);}
+/* -- TICKET-TO-BRIEF ASSISTANT --
+   Drafts objective, acceptance criteria, files, constraints and questions for the reporter with Claude
+   (/api/ticket-brief), or from the ticket's own text when Claude isn't set up. A lead edits and saves it;
+   routing then uses the saved brief for the task. Patient-data tickets are never sent. */
+let briefTicketId=null;
+function briefBlocked(t){return !!t.score?.blocked?.some(b=>(b.id||b)==='phi');}
+function briefSummary(b){return `<h4>Brief (${safe(b.source==='claude'?'drafted by Claude':'drafted from the ticket')}, saved by ${safe(b.by||'')})</h4><p><strong>Objective:</strong> ${safe(b.objective)}</p>${b.criteria?.length?`<ul>${b.criteria.map(c=>`<li>${safe(c)}</li>`).join('')}</ul>`:''}${b.questions?.length?`<p><strong>Questions for the reporter:</strong></p><ul>${b.questions.map(q=>`<li>${safe(q)}</li>`).join('')}</ul>`:''}`;}
+// A plain draft from the ticket's own fields, used when Claude isn't available.
+function draftBriefFromRules(t){
+  const lines=v=>String(v||'').split(/\n+/).map(x=>x.replace(/^\s*([-*•]|\d+[.)])\s*/,'').trim()).filter(Boolean);
+  const criteria=lines(t.criteria);
+  if(!criteria.length){
+    if(t.expected&&t.actual)criteria.push(`${t.expected.trim().replace(/[.\s]+$/,'')} (instead of: ${t.actual.trim().replace(/[.\s]+$/,'')})`);
+    else if(t.expected)criteria.push(t.expected.trim());
+    else criteria.push('The problem described in the ticket no longer happens.');
+    criteria.push('Nothing else on the same screen changes.');
+  }
+  const q=[];
+  if(!t.steps&&!/\n\s*\d+[.)]\s/.test(t.description||''))q.push('What exact steps cause the problem?');
+  if(!t.expected)q.push('What should happen instead?');
+  if(!t.module&&!t.files)q.push('Which screen or part of the product is this on?');
+  if(String(t.description||'').length<80)q.push('Does it happen every time, and since when?');
+  return {objective:`Fix: ${t.title}`+(t.expected?`. Expected: ${t.expected.trim()}`:''),criteria,files:lines(t.files),constraints:'No patient data in code, logs or tests.',questions:q.slice(0,5)};
+}
+async function briefAccessToken(){try{return (await sb?.auth?.getSession())?.data?.session?.access_token||'';}catch{return '';}}
+async function requestBriefDraft(t){
+  const fields={title:t.title,description:t.description,steps:t.steps,expected:t.expected,actual:t.actual,criteria:t.criteria,module:t.module,files:t.files,priority:t.priority};
+  if(!agentApiAvailable())return {source:'rules',draft:draftBriefFromRules(t),note:'Claude drafts need the hosted board; this draft comes from the ticket\'s own text.'};
+  const token=await briefAccessToken();
+  try{
+    const res=await fetch('/api/ticket-brief',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({ticket:fields})});
+    const data=await res.json().catch(()=>({}));
+    if(res.ok&&data.draft)return {source:'claude',draft:data.draft};
+    if(res.status===422)return {error:data.error};
+    return {source:'rules',draft:draftBriefFromRules(t),note:(data.error||'Claude was not available')+' This draft comes from the ticket\'s own text.'};
+  }catch(e){return {source:'rules',draft:draftBriefFromRules(t),note:'Could not reach Claude. This draft comes from the ticket\'s own text.'};}
+}
+function fillBriefForm(d,source,note){
+  const set=(id,v)=>{document.getElementById(id).value=v||'';};
+  set('br-objective',d.objective);set('br-criteria',(d.criteria||[]).join('\n'));set('br-files',(d.files||[]).join('\n'));set('br-constraints',d.constraints);set('br-questions',(d.questions||[]).join('\n'));
+  document.getElementById('br-source').textContent=source==='claude'?'Drafted by Claude from the ticket. Check every line before saving.':source==='saved'?'Saved brief.':'Drafted from the ticket\'s own text.';
+  const n=document.getElementById('br-note');n.textContent=note||'';n.style.display=note?'block':'none';
+  document.getElementById('br-overlay').dataset.source=source;
+}
+async function openBriefAssistant(id,{redraft=false}={}){
+  const t=tickets.find(x=>x.id===id);if(!t)return;
+  if(briefBlocked(t))return deliveryNotice('Patient-data tickets are never sent to Claude. Write the brief by hand in the task.');
+  briefTicketId=id;
+  document.getElementById('br-title').textContent=t.title;
+  document.getElementById('br-error').style.display='none';
+  document.getElementById('br-overlay').classList.add('open');
+  if(t.brief&&!redraft){fillBriefForm(t.brief,'saved');return;}
+  fillBriefForm({},'rules','');document.getElementById('br-source').textContent='Drafting...';
+  document.querySelectorAll('#br-overlay textarea').forEach(x=>x.disabled=true);
+  const r=await requestBriefDraft(t);
+  document.querySelectorAll('#br-overlay textarea').forEach(x=>x.disabled=false);
+  if(briefTicketId!==id)return;
+  if(r.error){const e=document.getElementById('br-error');e.textContent=r.error;e.style.display='block';fillBriefForm(draftBriefFromRules(t),'rules','');return;}
+  fillBriefForm(r.draft,r.source,r.note);
+}
+function saveBrief(){
+  const t=tickets.find(x=>x.id===briefTicketId);if(!t)return;
+  const lines=id=>document.getElementById(id).value.split('\n').map(x=>x.trim()).filter(Boolean);
+  const objective=document.getElementById('br-objective').value.trim(),criteria=lines('br-criteria');
+  if(!objective||!criteria.length){const e=document.getElementById('br-error');e.textContent='A brief needs an objective and at least one acceptance criterion.';e.style.display='block';return;}
+  const src=document.getElementById('br-overlay').dataset.source;
+  t.brief={objective:objective.slice(0,600),criteria:criteria.slice(0,10),files:lines('br-files').slice(0,10),constraints:document.getElementById('br-constraints').value.trim().slice(0,800),questions:lines('br-questions').slice(0,5),source:src==='saved'?(t.brief?.source||'manual'):src,by:currentUser,at:new Date().toISOString()};
+  saveTicket(t);document.getElementById('br-overlay').classList.remove('open');briefTicketId=null;renderTickets();
+}
+async function copyBriefQuestions(){const v=document.getElementById('br-questions').value.trim();if(!v)return;try{await navigator.clipboard.writeText('A few questions so we can fix this:\n'+v.split('\n').map(x=>'- '+x).join('\n'));document.getElementById('br-copied').textContent='Copied.';}catch{}}
+function installBriefUI(){
+  const m=document.createElement('div');m.id='br-overlay';m.className='overlay';m.onclick=closeOnOverlay;
+  const f=(label,id,rows,hint='')=>`<div class="form-group"><label for="${id}">${label}</label><textarea id="${id}" rows="${rows}"${hint?` placeholder="${hint}"`:''}></textarea></div>`;
+  m.innerHTML=`<div class="modal" style="width:720px;max-width:96vw"><div class="modal-header"><div class="modal-title">Brief for: <span id="br-title"></span></div><button class="modal-close" aria-label="Close" onclick="document.getElementById('br-overlay').classList.remove('open')">✕</button></div>
+  <div class="modal-body"><p class="delivery-muted" id="br-source" role="status"></p><p class="delivery-muted" id="br-note" style="display:none;color:var(--yellow)"></p>
+  ${f('Objective','br-objective',2)}${f('Acceptance criteria (one per line)','br-criteria',5)}${f('Files or screens to look at (one per line)','br-files',2)}${f('Constraints','br-constraints',2)}${f('Questions for the reporter (one per line)','br-questions',3)}
+  <div class="delivery-actions"><button type="button" class="btn btn-secondary btn-sm" onclick="copyBriefQuestions()">Copy questions</button><span class="delivery-muted" id="br-copied"></span></div>
+  <p class="ticket-msg" id="br-error" role="alert"></p></div>
+  <div class="modal-footer"><button class="btn btn-secondary" onclick="openBriefAssistant(briefTicketId,{redraft:true})">Draft again</button><button class="btn btn-secondary" onclick="document.getElementById('br-overlay').classList.remove('open')">Cancel</button><button class="btn btn-primary" onclick="saveBrief()">Save brief</button></div></div>`;
+  document.body.appendChild(m);
+}
 /* -- AGENT SCORECARD: how well the Dev Agent is doing, and whether ticket scores predict it --
    Built from each task's agent run history, review decisions and revisions (all synced with the task). */
 let scorecardDays=90;
@@ -2809,11 +2890,11 @@ function ticketCard(t){
     :`<div class="ticket-decide"><div class="form-row"><div class="form-group"><label for="tk-assignee-${safe(t.id)}">Developer (owner)</label><select id="tk-assignee-${safe(t.id)}"><option value="">Choose developer</option>${members.map(m=>`<option value="${safe(m.name)}">${safe(m.name)}</option>`).join('')}</select></div><div class="form-group"><label for="tk-reviewer-${safe(t.id)}">Reviewer for agent work</label><select id="tk-reviewer-${safe(t.id)}">${memberOptions('','Choose reviewer')}</select></div></div>
       <div class="form-group"><label for="tk-note-${safe(t.id)}">Note${rec?` (required to override or dismiss)`:''}</label><input id="tk-note-${safe(t.id)}" type="text" placeholder="Why, in a sentence"></div>
       <p class="ticket-msg" id="tk-msg-${safe(t.id)}" role="alert"></p>
-      <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
+      <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" onclick="openBriefAssistant('${safe(t.id)}')"${briefBlocked(t)?' disabled title="Patient-data tickets are briefed by hand"':''}>${t.brief?'Edit brief':'Draft brief'}</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
   return `<article class="delivery-panel ticket ${cls}"><div class="ticket-head"><div class="ticket-score ${cls}" title="Agent suitability score"><b>${s?s.value:'–'}</b><span>${s?'/ 100':'unscored'}</span></div><div class="ticket-main"><h3>${safe(t.title)}</h3><p class="delivery-muted">${meta}${t.sourceUrl&&httpUrl(t.sourceUrl)?` · <a href="${safe(t.sourceUrl)}" target="_blank" rel="noopener noreferrer">Original ticket</a>`:''}</p>
-    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}${t.routing?.linkedTo?` <span class="delivery-chip">Linked to an existing task</span>`:''}</p></div></div>
+    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}${t.routing?.linkedTo?` <span class="delivery-chip">Linked to an existing task</span>`:''}${t.brief?` <span class="delivery-chip tc-agent">Brief ready${t.brief.questions?.length?` · ${t.brief.questions.length} question${t.brief.questions.length>1?'s':''} for the reporter`:''}</span>`:''}</p></div></div>
     ${similarBlock(t)}
-    <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
+    <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}${t.brief?briefSummary(t.brief):''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
     ${decided}</article>`;
 }
 /* Ticket editor (new, edit, from email) with live score */
@@ -3193,6 +3274,7 @@ installDeliveryUI();
 installImportUI();
 installTicketsUI();
 installScorecardUI();
+installBriefUI();
 loadTicketsLocal();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
