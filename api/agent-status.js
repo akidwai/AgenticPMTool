@@ -1,4 +1,5 @@
-// GET /api/agent-status?repo=owner/name&key=<runKey>
+// GET /api/agent-status?repo=owner/name&key=<runKey>[&branch=hfh-agent/<earlier key>]
+// branch: for a revision run, the existing agent branch whose pull request it updates.
 // Header: x-agent-passphrase
 // Returns the workflow run state and, once finished, the draft PR the agent opened.
 const L = require('./_lib');
@@ -48,6 +49,8 @@ function create(env = process.env, fetchImpl = fetch) {
     const repo = L.parseRepo(url.searchParams.get('repo') || '');
     const key = url.searchParams.get('key') || '';
     if (!repo || !L.RUN_KEY_RE.test(key)) return L.send(res, 400, { error: 'repo and key are required.' });
+    const reviseBranch = url.searchParams.get('branch') || '';
+    if (reviseBranch && !L.AGENT_BRANCH_RE.test(reviseBranch)) return L.send(res, 400, { error: 'branch must be an agent branch (hfh-agent/<run key>).' });
     if (!L.isAllowed(repo, cfg)) return L.send(res, 403, { error: `${repo.full} is not in AGENT_ALLOWED_REPOS.` });
 
     const runs = await L.gh(cfg, `/repos/${repo.full}/actions/workflows/${encodeURIComponent(cfg.workflow)}/runs?event=workflow_dispatch&per_page=50`, {}, fetchImpl);
@@ -57,7 +60,7 @@ function create(env = process.env, fetchImpl = fetch) {
 
     let pr = null;
     if (run && run.status === 'completed') {
-      const branch = L.agentBranch(key);
+      const branch = reviseBranch || L.agentBranch(key);
       const pulls = await L.gh(cfg, `/repos/${repo.full}/pulls?state=all&per_page=5&head=${encodeURIComponent(`${repo.owner}:${branch}`)}`, {}, fetchImpl);
       if (!pulls.ok) return L.send(res, 502, { error: L.ghError(pulls, 'Reading pull requests') });
       const p = (pulls.data || [])[0];

@@ -879,13 +879,162 @@ function loadLocal(){
   tasks=tasks.map(normalizeTask);
   if(!events.length)recordEvent('system','board','created',null,{mode:'local'},{source:'bootstrap'});
 }
+
+/* -- TEAM SIGN-IN (Supabase Auth, email code or link) --
+   The shared board needs a signed-in team member. Database rules (team_sign_in.sql) only let
+   people on the pm_team list read or change board data, so the public page key alone is not enough. */
+let authEmail='',authEntered=false;
+function authGate(){
+  let g=document.getElementById('auth-gate');
+  if(!g){
+    g=document.createElement('div');g.id='auth-gate';g.setAttribute('role','dialog');g.setAttribute('aria-modal','true');g.setAttribute('aria-labelledby','auth-title');
+    const css=document.createElement('style');
+    css.textContent=`#auth-gate{position:fixed;inset:0;z-index:5000;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:16px}
+#auth-gate .auth-card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,.4)}
+#auth-gate h2{margin:0 0 6px;font-size:1.3rem}#auth-gate p{color:var(--muted);margin:0 0 16px;font-size:.92rem;line-height:1.5}
+#auth-gate .auth-msg{display:none;margin:10px 0 0;font-size:.88rem}#auth-gate .auth-msg.err{color:var(--red)}#auth-gate .auth-msg.ok{color:var(--green)}
+#auth-gate .auth-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#auth-gate input{width:100%}
+#auth-gate .auth-code{letter-spacing:.35em;font-size:1.2rem;text-align:center}`;
+    document.head.appendChild(css);document.body.appendChild(g);
+  }
+  return g;
+}
+function authScreen(html){const g=authGate();g.style.display='flex';g.innerHTML=`<div class="auth-card"><div class="logo-icon" style="margin-bottom:14px">+</div>${html}<p class="auth-msg" id="auth-msg" role="alert"></p></div>`;const f=g.querySelector('input:not([hidden])');if(f)f.focus();}
+function authMsg(text,kind='err'){const m=document.getElementById('auth-msg');if(!m)return;m.textContent=text||'';m.className='auth-msg '+kind;m.style.display=text?'block':'none';}
+function authError(err){
+  const t=String(err?.message||err||'');
+  if(/rate limit|too many|security purposes/i.test(t))return 'Too many sign-in emails were sent recently. Wait a few minutes, then try again.';
+  if(/invalid login credentials/i.test(t))return 'Email or password is incorrect. If you haven\'t set a password yet, use "Forgot password or first time here?" below.';
+  if(/expired|invalid/i.test(t))return 'That code is wrong or has expired. Check the latest email, or send a new code.';
+  if(/should be different/i.test(t))return 'Choose a password you haven\'t used here before.';
+  return t||'Something went wrong. Try again.';
+}
+const PASSWORD_MIN=10;
+// Returns an error message, or '' when the password is acceptable.
+function passwordProblem(pw,confirm){
+  if(pw.length<PASSWORD_MIN)return `Use at least ${PASSWORD_MIN} characters.`;
+  if(!/[A-Za-z]/.test(pw)||!/[0-9]/.test(pw))return 'Use both letters and numbers.';
+  if(pw!==confirm)return 'The two passwords don\'t match.';
+  return '';
+}
+let authSettingPassword=false;
+// Email and password. People without a password (or who forgot it) get a one-time code by email, then choose one.
+function showSignIn(){
+  authSettingPassword=false;
+  authScreen(`<h2 id="auth-title">Sign in to HealthForceHub PM</h2><p>Use your work email and password.</p>
+    <form id="auth-form"><div class="form-group"><label for="auth-email">Work email</label><input id="auth-email" type="email" autocomplete="username" required value="${safe(authEmail)}"></div>
+    <div class="form-group"><label for="auth-password">Password</label><input id="auth-password" type="password" autocomplete="current-password" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-send">Sign in</button></div></form>
+    <p style="margin:14px 0 0"><button type="button" class="btn btn-secondary btn-sm" id="auth-forgot">Forgot password or first time here?</button></p>`);
+  if(authEmail)document.getElementById('auth-password').focus();
+  document.getElementById('auth-forgot').onclick=()=>{authEmail=document.getElementById('auth-email').value.trim().toLowerCase();showResetRequest();};
+  document.getElementById('auth-form').onsubmit=async e=>{
+    e.preventDefault();const email=document.getElementById('auth-email').value.trim().toLowerCase(),password=document.getElementById('auth-password').value;
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return authMsg('Enter a valid email address.');
+    if(!password)return authMsg('Enter your password.');
+    authEmail=email;
+    const b=document.getElementById('auth-send');b.disabled=true;b.textContent='Signing in...';
+    const {data,error}=await sb.auth.signInWithPassword({email,password});
+    b.disabled=false;b.textContent='Sign in';
+    if(error)return authMsg(authError(error));
+    if(data?.session)enterBoard(data.session);
+  };
+}
+function showResetRequest(){
+  authScreen(`<h2 id="auth-title">Set or reset your password</h2><p>Enter your work email. We'll send a 6-digit code, then you choose a new password. You only need to do this once.</p>
+    <form id="auth-reset-form"><div class="form-group"><label for="auth-email">Work email</label><input id="auth-email" type="email" autocomplete="email" required value="${safe(authEmail)}"></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-send">Email me a code</button><button class="btn btn-secondary" type="button" id="auth-back">Back to sign in</button></div></form>`);
+  document.getElementById('auth-back').onclick=showSignIn;
+  document.getElementById('auth-reset-form').onsubmit=async e=>{
+    e.preventDefault();const email=document.getElementById('auth-email').value.trim().toLowerCase();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return authMsg('Enter a valid email address.');
+    const b=document.getElementById('auth-send');b.disabled=true;b.textContent='Sending...';
+    const {error}=await sb.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});
+    b.disabled=false;b.textContent='Email me a code';
+    if(error)return authMsg(authError(error));
+    authEmail=email;showCodeEntry();
+  };
+}
+function showCodeEntry(){
+  authScreen(`<h2 id="auth-title">Check your email</h2><p>We sent a 6-digit code to <strong>${safe(authEmail)}</strong>. Enter it below to choose your password.</p>
+    <form id="auth-code-form"><div class="form-group"><label for="auth-code">Code</label><input id="auth-code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-verify">Continue</button><button class="btn btn-secondary" type="button" id="auth-back">Back</button></div></form>`);
+  document.getElementById('auth-back').onclick=showResetRequest;
+  document.getElementById('auth-code-form').onsubmit=async e=>{
+    e.preventDefault();const token=document.getElementById('auth-code').value.replace(/\s/g,'');
+    if(!/^\d{6,10}$/.test(token))return authMsg('Enter the code from the email.');
+    const b=document.getElementById('auth-verify');b.disabled=true;b.textContent='Checking...';
+    authSettingPassword=true; // stop the automatic sign-in until a password is chosen
+    const {data,error}=await sb.auth.verifyOtp({email:authEmail,token,type:'email'});
+    b.disabled=false;b.textContent='Continue';
+    if(error){authSettingPassword=false;return authMsg(authError(error));}
+    if(data?.session)showSetPassword(data.session);
+  };
+}
+// Choose a new password. From the sign-in flow it then opens the board; from the board it just closes.
+function showSetPassword(session,{fromBoard=false}={}){
+  authScreen(`<h2 id="auth-title">${fromBoard?'Change your password':'Choose your password'}</h2><p>At least ${PASSWORD_MIN} characters, with letters and numbers. Next time, sign in with your email and this password.</p>
+    <form id="auth-pw-form"><input type="email" autocomplete="username" value="${safe(session?.user?.email||authEmail)}" hidden>
+    <div class="form-group"><label for="auth-new-password">New password</label><input id="auth-new-password" type="password" autocomplete="new-password" required></div>
+    <div class="form-group"><label for="auth-new-password2">Confirm new password</label><input id="auth-new-password2" type="password" autocomplete="new-password" required></div>
+    <div class="auth-actions"><button class="btn btn-primary" type="submit" id="auth-save-pw">Save password</button>${fromBoard?'<button class="btn btn-secondary" type="button" id="auth-cancel">Cancel</button>':''}</div></form>`);
+  if(fromBoard)document.getElementById('auth-cancel').onclick=()=>document.getElementById('auth-gate')?.remove();
+  document.getElementById('auth-pw-form').onsubmit=async e=>{
+    e.preventDefault();const pw=document.getElementById('auth-new-password').value,pw2=document.getElementById('auth-new-password2').value;
+    const problem=passwordProblem(pw,pw2);if(problem)return authMsg(problem);
+    const b=document.getElementById('auth-save-pw');b.disabled=true;b.textContent='Saving...';
+    const {error}=await sb.auth.updateUser({password:pw});
+    b.disabled=false;b.textContent='Save password';
+    if(error)return authMsg(authError(error));
+    authSettingPassword=false;
+    if(fromBoard){document.getElementById('auth-gate')?.remove();deliveryNotice('Password changed.');return;}
+    enterBoard(session);
+  };
+}
+async function enterBoard(session){
+  if(authEntered||authSettingPassword)return;
+  const email=String(session?.user?.email||'').toLowerCase();
+  const {data,error}=await sb.rpc('hfh_team_member');
+  // Before team_sign_in.sql is applied the function does not exist yet; let signed-in people in.
+  const notMigrated=error&&(error.code==='PGRST202'||/hfh_team_member|function/i.test(error.message||''));
+  if(error&&!notMigrated){authScreen(`<h2 id="auth-title">Couldn't check your access</h2><p>${safe(error.message||'Try again in a moment.')}</p><div class="auth-actions"><button class="btn btn-primary" type="button" onclick="location.reload()">Try again</button><button class="btn btn-secondary" type="button" onclick="signOutBoard()">Sign out</button></div>`);return;}
+  if(!error&&!data){authScreen(`<h2 id="auth-title">You're not on the team list yet</h2><p>You signed in as <strong>${safe(email)}</strong>, but that email isn't on this board's team list. Ask the board owner to add you, then sign in again.</p><div class="auth-actions"><button class="btn btn-secondary" type="button" onclick="signOutBoard()">Sign out</button></div>`);return;}
+  authEntered=true;
+  const name=data?.name||'';
+  if(name){currentUser=name;localStorage.setItem('emr-user',currentUser);document.getElementById('current-user').textContent='Dev: '+currentUser;}
+  const g=document.getElementById('auth-gate');if(g)g.remove();
+  addSignOutButton(email);
+  loadData();
+}
+function addSignOutButton(email){
+  if(document.getElementById('sign-out-btn'))return;
+  const b=document.createElement('button');b.id='sign-out-btn';b.type='button';b.className='btn btn-secondary btn-sm';b.textContent='Sign out';b.title='Signed in as '+email;b.onclick=signOutBoard;
+  document.querySelector('.user-badge')?.after(b);
+  const c=document.createElement('button');c.id='change-password-btn';c.type='button';c.className='btn btn-secondary btn-sm';c.textContent='Password';c.title='Change your password';
+  c.onclick=async()=>{const {data}=await sb.auth.getSession();if(data?.session)showSetPassword(data.session,{fromBoard:true});};
+  b.after(c);
+}
+// Signing out also clears this browser's copy of the board, so a shared computer keeps nothing.
+async function signOutBoard(){
+  try{await sb?.auth.signOut();}catch{}
+  try{Object.keys(localStorage).filter(k=>k.startsWith('emr-')).forEach(k=>localStorage.removeItem(k));}catch{}
+  location.reload();
+}
+async function startAuth(){
+  sb=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+  authScreen('<h2 id="auth-title">HealthForceHub PM</h2><p>Checking your sign-in...</p>');
+  sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_IN'&&session)enterBoard(session);});
+  const {data}=await sb.auth.getSession();
+  if(data?.session)enterBoard(data.session);
+  else if(!authEntered)showSignIn();
+}
 /* -- LOAD DATA (Supabase) -- */
 async function loadData(){
   loadLocal();
   renderAll();
   setDbStatus('connecting','Connecting...');
   try{
-    sb=supabase.createClient(SB_URL,SB_KEY);
+    sb=sb||supabase.createClient(SB_URL,SB_KEY);
     await loadDeliveryCloud();
     await probeProjectModules();
     await loadTicketsCloud();
@@ -949,7 +1098,7 @@ function getFiltered(){
 let currentTab='projects';
 function switchTab(tab){
   currentTab=tab;
-  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews','tickets'];
+  const tabNames=['projects','board','list','stats','team','hierarchy','stakeholders','reviews','tickets','scorecard'];
   document.querySelectorAll('.tab').forEach((el,i)=>el.classList.toggle('active',tabNames[i]===tab));
   tabNames.forEach(v=>{document.getElementById(v+'-view').style.display=v===tab?'block':'none';});
   const tb=document.getElementById('main-toolbar'), btn=document.getElementById('new-task-btn');
@@ -958,6 +1107,7 @@ function switchTab(tab){
   else if(tab==='stakeholders'){tb.style.display='flex';btn.textContent='+ Stakeholder';btn.onclick=()=>openStakeholder();}
   else if(tab==='reviews'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
   else if(tab==='hierarchy'){tb.style.display='flex';btn.textContent='+ Work Item';btn.onclick=()=>openModal();}
+  else if(tab==='scorecard'){tb.style.display='none';btn.textContent='+ New Task';btn.onclick=()=>openModal();}
   else if(tab==='tickets'){tb.style.display='none';btn.textContent='+ Ticket';btn.onclick=()=>openTicketEditor();}
   else{tb.style.display='flex';btn.textContent='+ New Task';btn.onclick=()=>openModal();}
   renderAll();
@@ -973,6 +1123,7 @@ function renderAll(){
   renderProjects(); renderBoard(); renderList(); renderStats(); renderTeam();
   renderDeliveryViews();
   renderTickets();
+  renderScorecard();
 }
 
 function populateProjectFilter(){
@@ -1998,6 +2149,7 @@ function decideReview(id,decision,notes){
   if(!notes.trim()){alert('Add a review decision note.');return;}
   if(decision==='approved'&&t.delivery.reviewKind==='implementation'&&(!t.delivery.evidence.length||!t.delivery.criteria.trim())){alert('Acceptance criteria and evidence are required.');return;}
   t.delivery.reviewStatus=decision==='approved'&&t.delivery.reviewKind!=='implementation'?'answered':decision;t.delivery.reviewNotes=notes.trim();
+  if(t.delivery.reviewKind==='implementation')t.delivery.reviewHistory=[...(t.delivery.reviewHistory||[]),{at:isoNow(),by:reviewer.name,decision,runKey:t.delivery.agentRun?.key||'',revision:t.delivery.agentRun?.revision||0}].slice(-30);
   t.delivery.approval=decision==='approved'&&t.delivery.reviewKind==='implementation'?{memberId:reviewer.id,name:reviewer.name,at:isoNow(),notes:notes.trim()}:null;
   markDeliveryPending(t);
   recordEvent('task',t.id,'review_'+t.delivery.reviewStatus,null,t);save();renderAll();
@@ -2015,10 +2167,10 @@ function renderDeliveryViews(){
   function tree(items,seen=new Set()) {return `<ul class="work-tree">${items.filter(t=>visible.has(t.id)&&!seen.has(t.id)).map(t=>{const next=new Set(seen);next.add(t.id);const r=rollup(t);return `<li><div class="delivery-row"><span class="delivery-chip">${WORK_LABELS[t.delivery?.type]||'Task'}</span><button class="btn btn-secondary btn-sm" data-open-work="${safe(t.id)}">${safe(t.title)}</button><span class="delivery-muted">${safe(STAT_LBL[t.status])} | ${r.done}/${r.total} leaf items done (${Math.round(r.done/r.total*100)}%)</span></div>${tree(tasks.filter(x=>x.delivery?.parentId===t.id),next)}</li>`;}).join('')}</ul>`;}
   document.getElementById('hierarchy-view').innerHTML=`<div class="delivery-row"><h2>Project Work Hierarchy</h2><button class="btn btn-primary" onclick="openModal()">Add Work Item</button></div><p class="delivery-muted">Project / Epic / Feature / User Story / Task. Existing tasks remain unparented until organized. Progress counts completed leaf items.</p>`+projects.filter(p=>!activeProjectId||p.id===activeProjectId).map(p=>`<section class="delivery-panel"><h3>${safe(p.name)}</h3><p class="delivery-muted">Stakeholders: ${safe(stakeholders.filter(s=>s.projectIds.includes(p.id)).map(s=>s.name).join(', ')||'None assigned')}</p>${tree(tasks.filter(t=>t.projectId===p.id&&!t.delivery?.parentId))}</section>`).join('')+(!activeProjectId?`<section class="delivery-panel"><h3>No Project</h3>${tree(tasks.filter(t=>!t.projectId&&!t.delivery?.parentId))}</section>`:'');
   const pending=filtered.filter(t=>t.delivery?.reviewStatus==='pending');document.getElementById('review-count').textContent=pending.length?`(${pending.length})`:'';
-  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p>${d.agentRun?`<p class="delivery-muted">${agentRunLinks(d.agentRun)}</p>`:''}<p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div><div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
+  document.getElementById('reviews-view').innerHTML=`<h2 style="margin-bottom:14px">Human Review Inbox</h2><p class="delivery-muted">Review decisions use the local developer name. This is team coordination, not authenticated identity verification.</p>`+(pending.map(t=>{const d=t.delivery;return `<article class="delivery-panel delivery-review"><div class="delivery-row"><h3>${safe(t.title)}</h3><span class="delivery-chip">${safe(d.reviewKind)}</span></div><p class="delivery-muted">Owner: ${safe(t.assignee||'Unassigned')} | Agent: ${safe(d.agentOwner||'Unassigned')} | Reviewer: ${safe(members.find(m=>m.id===d.reviewer)?.name||'Missing reviewer')}</p><p style="white-space:pre-wrap;margin:12px 0">${safe(d.reviewQuestion||d.objective||t.desc||'')}</p><p style="white-space:pre-wrap">${safe(d.criteria)}</p>${d.agentRun?`<p class="delivery-muted">${agentRunLinks(d.agentRun)}</p>`:''}<p class="delivery-muted">${d.evidence.length} evidence item(s). Open the work item to inspect evidence and links.</p><div class="form-group"><label for="review-note-${safe(t.id)}">Decision note</label><textarea id="review-note-${safe(t.id)}"></textarea></div>${reviseOffered(t)?`<label class="delivery-check"><input type="checkbox" id="review-revise-${safe(t.id)}" checked>If I request changes, send my note to the Dev Agent to fix on the same pull request (revision ${(d.revisions||[]).length+1} of ${AGENT_MAX_REVISIONS})</label>`:''}<div class="delivery-actions" style="margin-top:10px"><button class="btn btn-secondary" data-open-work="${safe(t.id)}">Inspect Work Item</button><button class="btn btn-primary" data-review-id="${safe(t.id)}" data-decision="approved">${d.reviewKind==='implementation'?'Approve Implementation':'Accept / Answer'}</button><button class="btn btn-secondary" data-review-id="${safe(t.id)}" data-decision="changes_requested">Request Changes</button></div></article>`;}).join('')||'<div class="delivery-panel">No review requests match the current filters.</div>');
   renderStakeholders();
   document.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
-  document.querySelectorAll('[data-review-id]').forEach(b=>b.onclick=()=>decideReview(b.dataset.reviewId,b.dataset.decision,document.getElementById('review-note-'+b.dataset.reviewId).value));
+  document.querySelectorAll('[data-review-id]').forEach(b=>b.onclick=()=>{const id=b.dataset.reviewId,revise=b.dataset.decision==='changes_requested'&&document.getElementById('review-revise-'+id)?.checked;decideReview(id,b.dataset.decision,document.getElementById('review-note-'+id).value);const t=tasks.find(x=>x.id===id);if(revise&&t?.delivery.reviewStatus==='changes_requested')sendRevision(t,{fromInbox:true});});
 }
 function renderStakeholders(){
   document.getElementById('stakeholders-view').innerHTML=`<div class="delivery-row"><h2>Project Stakeholders</h2><button class="btn btn-primary" onclick="openStakeholder()">Add Stakeholder</button></div>`+(stakeholders.filter(s=>!s.deleted&&(!activeProjectId||s.projectIds.includes(activeProjectId))).map(s=>`<article class="delivery-panel"><div class="delivery-row"><h3>${safe(s.name)}</h3><button class="btn btn-secondary btn-sm" data-stakeholder="${safe(s.id)}">Edit</button></div><p>${safe(s.role)}${s.organization?' | '+safe(s.organization):''}</p><p class="delivery-muted">${safe(s.email)}</p><p class="delivery-muted">${safe(s.projectIds.map(id=>projects.find(p=>p.id===id)?.name||'Removed project').join(', '))}</p><p style="white-space:pre-wrap">${safe(s.notes)}</p></article>`).join('')||'<div class="delivery-panel">No stakeholders assigned. Add a person and select their projects.</div>');
@@ -2468,7 +2620,7 @@ function routeTicket(id,route,opts={}){
   const reviewer=members.find(m=>m.id===opts.reviewer);
   const task=normalizeTask({id:uid(),title:t.title,desc:ticketToTaskDescription(t),module:t.module,status:'ready',priority:t.priority,
     assignee:route==='human'?opts.assignee:(opts.assignee||reviewer?.name||''),due:'',progress:0,storyPoints:0,sprintId:'',projectId:t.projectId||'',notes:t.notes||'',blockedBy:[],comments:[],
-    delivery:{...defaultDelivery(),type:'task',reviewer:opts.reviewer||'',objective:t.title,criteria:t.criteria||'The problem described in the ticket no longer occurs.',files:t.files||'',repoUrl:t.repoUrl||'',
+    delivery:{...defaultDelivery(),type:'task',reviewer:opts.reviewer||'',objective:t.brief?.objective||t.title,criteria:t.brief?.criteria?.length?t.brief.criteria.join('\n'):(t.criteria||'The problem described in the ticket no longer occurs.'),files:t.brief?.files?.length?t.brief.files.join('\n'):(t.files||''),constraints:t.brief?.constraints||'',repoUrl:t.repoUrl||'',
       agentOwner:route==='agent'?'Claude Code (GitHub Actions)':'',ticketId:t.id,route}});
   const issue=validateWorkItem(task);if(issue)return issue;
   tasks.push(task);markDeliveryPending(task);recordEvent('task',task.id,'created_from_ticket',null,task,{ticketId:t.id,route,overridden});save();
@@ -2477,6 +2629,229 @@ function routeTicket(id,route,opts={}){
 }
 function dismissTicket(id,note){const t=tickets.find(x=>x.id===id);if(!t||t.status==='routed')return 'Only open tickets can be dismissed.';if(!String(note||'').trim())return 'Add a short note saying why it is dismissed (duplicate, not a bug, answered by support...).';t.status='dismissed';t.routing={decision:'dismissed',note:String(note).trim(),by:currentUser,at:new Date().toISOString()};saveTicket(t);return '';}
 function reopenTicket(id){const t=tickets.find(x=>x.id===id);if(!t||t.status!=='dismissed')return;t.status='scored';t.routing=null;rescoreTicket(t);saveTicket(t);}
+/* -- TICKET-TO-BRIEF ASSISTANT --
+   Drafts objective, acceptance criteria, files, constraints and questions for the reporter with Claude
+   (/api/ticket-brief), or from the ticket's own text when Claude isn't set up. A lead edits and saves it;
+   routing then uses the saved brief for the task. Patient-data tickets are never sent. */
+let briefTicketId=null;
+function briefBlocked(t){return !!t.score?.blocked?.some(b=>(b.id||b)==='phi');}
+function briefSummary(b){return `<h4>Brief (${safe(b.source==='claude'?'drafted by Claude':'drafted from the ticket')}, saved by ${safe(b.by||'')})</h4><p><strong>Objective:</strong> ${safe(b.objective)}</p>${b.criteria?.length?`<ul>${b.criteria.map(c=>`<li>${safe(c)}</li>`).join('')}</ul>`:''}${b.questions?.length?`<p><strong>Questions for the reporter:</strong></p><ul>${b.questions.map(q=>`<li>${safe(q)}</li>`).join('')}</ul>`:''}`;}
+// A plain draft from the ticket's own fields, used when Claude isn't available.
+function draftBriefFromRules(t){
+  const lines=v=>String(v||'').split(/\n+/).map(x=>x.replace(/^\s*([-*•]|\d+[.)])\s*/,'').trim()).filter(Boolean);
+  const criteria=lines(t.criteria);
+  if(!criteria.length){
+    if(t.expected&&t.actual)criteria.push(`${t.expected.trim().replace(/[.\s]+$/,'')} (instead of: ${t.actual.trim().replace(/[.\s]+$/,'')})`);
+    else if(t.expected)criteria.push(t.expected.trim());
+    else criteria.push('The problem described in the ticket no longer happens.');
+    criteria.push('Nothing else on the same screen changes.');
+  }
+  const q=[];
+  if(!t.steps&&!/\n\s*\d+[.)]\s/.test(t.description||''))q.push('What exact steps cause the problem?');
+  if(!t.expected)q.push('What should happen instead?');
+  if(!t.module&&!t.files)q.push('Which screen or part of the product is this on?');
+  if(String(t.description||'').length<80)q.push('Does it happen every time, and since when?');
+  return {objective:`Fix: ${t.title}`+(t.expected?`. Expected: ${t.expected.trim()}`:''),criteria,files:lines(t.files),constraints:'No patient data in code, logs or tests.',questions:q.slice(0,5)};
+}
+async function briefAccessToken(){try{return (await sb?.auth?.getSession())?.data?.session?.access_token||'';}catch{return '';}}
+async function requestBriefDraft(t){
+  const fields={title:t.title,description:t.description,steps:t.steps,expected:t.expected,actual:t.actual,criteria:t.criteria,module:t.module,files:t.files,priority:t.priority};
+  if(!agentApiAvailable())return {source:'rules',draft:draftBriefFromRules(t),note:'Claude drafts need the hosted board; this draft comes from the ticket\'s own text.'};
+  const token=await briefAccessToken();
+  try{
+    const res=await fetch('/api/ticket-brief',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({ticket:fields})});
+    const data=await res.json().catch(()=>({}));
+    if(res.ok&&data.draft)return {source:'claude',draft:data.draft};
+    if(res.status===422)return {error:data.error};
+    return {source:'rules',draft:draftBriefFromRules(t),note:(data.error||'Claude was not available')+' This draft comes from the ticket\'s own text.'};
+  }catch(e){return {source:'rules',draft:draftBriefFromRules(t),note:'Could not reach Claude. This draft comes from the ticket\'s own text.'};}
+}
+function fillBriefForm(d,source,note){
+  const set=(id,v)=>{document.getElementById(id).value=v||'';};
+  set('br-objective',d.objective);set('br-criteria',(d.criteria||[]).join('\n'));set('br-files',(d.files||[]).join('\n'));set('br-constraints',d.constraints);set('br-questions',(d.questions||[]).join('\n'));
+  document.getElementById('br-source').textContent=source==='claude'?'Drafted by Claude from the ticket. Check every line before saving.':source==='saved'?'Saved brief.':'Drafted from the ticket\'s own text.';
+  const n=document.getElementById('br-note');n.textContent=note||'';n.style.display=note?'block':'none';
+  document.getElementById('br-overlay').dataset.source=source;
+}
+async function openBriefAssistant(id,{redraft=false}={}){
+  const t=tickets.find(x=>x.id===id);if(!t)return;
+  if(briefBlocked(t))return deliveryNotice('Patient-data tickets are never sent to Claude. Write the brief by hand in the task.');
+  briefTicketId=id;
+  document.getElementById('br-title').textContent=t.title;
+  document.getElementById('br-error').style.display='none';
+  document.getElementById('br-overlay').classList.add('open');
+  if(t.brief&&!redraft){fillBriefForm(t.brief,'saved');return;}
+  fillBriefForm({},'rules','');document.getElementById('br-source').textContent='Drafting...';
+  document.querySelectorAll('#br-overlay textarea').forEach(x=>x.disabled=true);
+  const r=await requestBriefDraft(t);
+  document.querySelectorAll('#br-overlay textarea').forEach(x=>x.disabled=false);
+  if(briefTicketId!==id)return;
+  if(r.error){const e=document.getElementById('br-error');e.textContent=r.error;e.style.display='block';fillBriefForm(draftBriefFromRules(t),'rules','');return;}
+  fillBriefForm(r.draft,r.source,r.note);
+}
+function saveBrief(){
+  const t=tickets.find(x=>x.id===briefTicketId);if(!t)return;
+  const lines=id=>document.getElementById(id).value.split('\n').map(x=>x.trim()).filter(Boolean);
+  const objective=document.getElementById('br-objective').value.trim(),criteria=lines('br-criteria');
+  if(!objective||!criteria.length){const e=document.getElementById('br-error');e.textContent='A brief needs an objective and at least one acceptance criterion.';e.style.display='block';return;}
+  const src=document.getElementById('br-overlay').dataset.source;
+  t.brief={objective:objective.slice(0,600),criteria:criteria.slice(0,10),files:lines('br-files').slice(0,10),constraints:document.getElementById('br-constraints').value.trim().slice(0,800),questions:lines('br-questions').slice(0,5),source:src==='saved'?(t.brief?.source||'manual'):src,by:currentUser,at:new Date().toISOString()};
+  saveTicket(t);document.getElementById('br-overlay').classList.remove('open');briefTicketId=null;renderTickets();
+}
+async function copyBriefQuestions(){const v=document.getElementById('br-questions').value.trim();if(!v)return;try{await navigator.clipboard.writeText('A few questions so we can fix this:\n'+v.split('\n').map(x=>'- '+x).join('\n'));document.getElementById('br-copied').textContent='Copied.';}catch{}}
+function installBriefUI(){
+  const m=document.createElement('div');m.id='br-overlay';m.className='overlay';m.onclick=closeOnOverlay;
+  const f=(label,id,rows,hint='')=>`<div class="form-group"><label for="${id}">${label}</label><textarea id="${id}" rows="${rows}"${hint?` placeholder="${hint}"`:''}></textarea></div>`;
+  m.innerHTML=`<div class="modal" style="width:720px;max-width:96vw"><div class="modal-header"><div class="modal-title">Brief for: <span id="br-title"></span></div><button class="modal-close" aria-label="Close" onclick="document.getElementById('br-overlay').classList.remove('open')">✕</button></div>
+  <div class="modal-body"><p class="delivery-muted" id="br-source" role="status"></p><p class="delivery-muted" id="br-note" style="display:none;color:var(--yellow)"></p>
+  ${f('Objective','br-objective',2)}${f('Acceptance criteria (one per line)','br-criteria',5)}${f('Files or screens to look at (one per line)','br-files',2)}${f('Constraints','br-constraints',2)}${f('Questions for the reporter (one per line)','br-questions',3)}
+  <div class="delivery-actions"><button type="button" class="btn btn-secondary btn-sm" onclick="copyBriefQuestions()">Copy questions</button><span class="delivery-muted" id="br-copied"></span></div>
+  <p class="ticket-msg" id="br-error" role="alert"></p></div>
+  <div class="modal-footer"><button class="btn btn-secondary" onclick="openBriefAssistant(briefTicketId,{redraft:true})">Draft again</button><button class="btn btn-secondary" onclick="document.getElementById('br-overlay').classList.remove('open')">Cancel</button><button class="btn btn-primary" onclick="saveBrief()">Save brief</button></div></div>`;
+  document.body.appendChild(m);
+}
+/* -- AGENT SCORECARD: how well the Dev Agent is doing, and whether ticket scores predict it --
+   Built from each task's agent run history, review decisions and revisions (all synced with the task). */
+let scorecardDays=90;
+function agentRunsOf(t){
+  const d=t.delivery||{},h=[...(d.agentHistory||[])],r=d.agentRun;
+  if(r&&AGENT_TERMINAL.includes(r.status)&&!h.some(x=>x.key===r.key))h.push({key:r.key,mode:r.mode,revision:r.revision||0,startedAt:r.startedAt,finishedAt:r.finishedAt,status:r.status,failure:r.status==='failed'?String(agentFailureText(r)||r.error||'').slice(0,160):''});
+  return h;
+}
+// The first implementation decision after the agent's first finished run: approved first time or not.
+function firstReview(t){
+  const d=t.delivery||{},rh=(d.reviewHistory||[]).filter(x=>x.decision==='approved'||x.decision==='changes_requested');
+  if(rh.length)return rh[0].decision;
+  if(d.approval&&!(d.revisions||[]).length)return 'approved';
+  if((d.revisions||[]).length)return 'changes_requested';
+  return '';
+}
+function median(a){if(!a.length)return null;const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2;}
+function fmtDuration(ms){if(ms==null)return '–';const m=Math.round(ms/6e4);return m<60?m+' min':m<2880?(m/60).toFixed(1)+' h':Math.round(m/1440)+' days';}
+function scorecardData(days=scorecardDays,now=Date.now()){
+  const since=days?now-days*864e5:0,inWin=x=>Date.parse(x||0)>=since;
+  const agentTasks=tasks.filter(t=>agentRunsOf(t).length);
+  const runs=agentTasks.flatMap(t=>agentRunsOf(t).map(r=>({...r,taskId:t.id}))).filter(r=>inWin(r.startedAt));
+  const real=runs.filter(r=>r.mode!=='dry_run'),dry=runs.length-real.length;
+  const done=real.filter(r=>r.status==='completed'),failed=real.filter(r=>r.status==='failed'),nochange=real.filter(r=>r.status==='needs_human');
+  const firstRuns=real.filter(r=>!r.revision);
+  const toPr=median(done.filter(r=>r.finishedAt).map(r=>Date.parse(r.finishedAt)-Date.parse(r.startedAt)).filter(x=>x>=0));
+  const reviewed=agentTasks.filter(t=>agentRunsOf(t).some(r=>r.mode!=='dry_run'&&inWin(r.startedAt))).map(t=>({t,first:firstReview(t),revisions:(t.delivery.revisions||[]).length})).filter(x=>x.first);
+  const firstPass=reviewed.filter(x=>x.first==='approved').length;
+  // Score bands for tickets routed to the agent.
+  const th=Number(ticketSettings.threshold)||70,bands=[[0,th-1,'Below threshold (overrides)'],[th,Math.min(th+9,100),''],[th+10,Math.min(th+19,100),''],[th+20,100,'']].filter(b=>b[0]<=b[1]);
+  const bandRows=bands.map(([lo,hi,label])=>{
+    const rows=reviewed.filter(x=>{const tk=tickets.find(k=>k.id===x.t.delivery.ticketId);const v=tk?.routing?.score??tk?.score?.value;return tk&&v!=null&&v>=lo&&v<=hi;});
+    const failedTasks=agentTasks.filter(t=>{const tk=tickets.find(k=>k.id===t.delivery.ticketId);const v=tk?.routing?.score??tk?.score?.value;return tk&&v!=null&&v>=lo&&v<=hi&&agentRunsOf(t).some(r=>r.mode!=='dry_run'&&r.status==='failed'&&inWin(r.startedAt));}).length;
+    return {lo,hi,label:label||`${lo}–${hi}`,n:rows.length,firstPass:rows.filter(x=>x.first==='approved').length,failedTasks};
+  });
+  const reasons={};failed.forEach(r=>{const k=(r.failure||'No reason recorded').replace(/\s+/g,' ').slice(0,90);reasons[k]=(reasons[k]||0)+1;});
+  const weeks=[];for(let i=7;i>=0;i--){const end=now-i*7*864e5,start=end-7*864e5;const w=real.filter(r=>{const x=Date.parse(r.startedAt);return x>=start&&x<end;});weeks.push({start,ok:w.filter(r=>r.status==='completed').length,bad:w.filter(r=>r.status!=='completed').length});}
+  return {days,th,real:real.length,dry,done:done.length,failed:failed.length,nochange:nochange.length,firstRuns:firstRuns.length,revisionRuns:real.length-firstRuns.length,toPr,
+    reviewed:reviewed.length,firstPass,avgRevisions:reviewed.length?reviewed.reduce((a,x)=>a+x.revisions,0)/reviewed.length:0,bands:bandRows,reasons:Object.entries(reasons).sort((a,b)=>b[1]-a[1]).slice(0,5),weeks,
+    suggestion:thresholdSuggestion(bandRows,th)};
+}
+// A cautious, explainable suggestion; needs at least 5 reviewed agent tasks in a band.
+function thresholdSuggestion(bands,th){
+  const MIN=5,lowest=bands.find(b=>b.lo===th);
+  if(!lowest||lowest.n<MIN)return {kind:'wait',text:`Not enough data yet. Suggestions start once ${MIN} agent tasks scored ${lowest?lowest.label:th+'+'} have been reviewed (${lowest?lowest.n:0} so far).`};
+  const rate=lowest.firstPass/lowest.n;
+  if(rate<0.5)return {kind:'raise',to:Math.min(th+10,95),text:`Only ${Math.round(rate*100)}% of agent tasks scored ${lowest.label} were approved first time. Consider raising the threshold to ${Math.min(th+10,95)}.`};
+  if(rate>=0.85&&lowest.n>=8)return {kind:'lower',to:Math.max(th-5,40),text:`${Math.round(rate*100)}% of agent tasks scored ${lowest.label} were approved first time. You could try lowering the threshold to ${Math.max(th-5,40)} and keep watching this band.`};
+  return {kind:'keep',text:`${Math.round(rate*100)}% of agent tasks scored ${lowest.label} were approved first time. The threshold of ${th} looks right.`};
+}
+function pct(a,b){return b?Math.round(a/b*100)+'%':'–';}
+function renderScorecard(){
+  const el=document.getElementById('scorecard-view');if(!el||el.style.display==='none')return;
+  const x=scorecardData(),max=Math.max(1,...x.weeks.map(w=>w.ok+w.bad));
+  const tile=(label,value,sub='')=>`<div class="sc-tile"><span>${label}</span><b>${value}</b><small>${sub}</small></div>`;
+  el.innerHTML=`<div class="delivery-row"><h2>Agent Scorecard</h2><label class="delivery-muted" for="sc-days">Period</label><select id="sc-days" onchange="scorecardDays=Number(this.value);renderScorecard()">${[[30,'Last 30 days'],[90,'Last 90 days'],[0,'All time']].map(([v,l])=>`<option value="${v}"${v===x.days?' selected':''}>${l}</option>`).join('')}</select></div>
+  <p class="delivery-muted">How the Dev Agent is doing on real runs (dry runs excluded${x.dry?`: ${x.dry} in this period`:''}), and whether ticket scores predict good results.</p>
+  <div class="sc-tiles">${tile('Agent runs',x.real,`${x.firstRuns} new · ${x.revisionRuns} revisions`)}${tile('Pull request ready',pct(x.done,x.real),`${x.done} of ${x.real}`)}${tile('Failed',pct(x.failed,x.real),`${x.failed} failed · ${x.nochange} no changes`)}${tile('Median time to pull request',fmtDuration(x.toPr))}${tile('Approved first time',pct(x.firstPass,x.reviewed),`${x.firstPass} of ${x.reviewed} reviewed`)}${tile('Revisions per task',x.reviewed?x.avgRevisions.toFixed(1):'–','reviewer or check asked for changes')}</div>
+  <div class="sc-grid"><section class="delivery-panel"><h3>Do ticket scores predict success?</h3><table class="list-table"><thead><tr><th>Ticket score</th><th>Reviewed agent tasks</th><th>Approved first time</th><th>Tasks with a failed run</th></tr></thead><tbody>${x.bands.map(b=>`<tr><td>${safe(b.label)}</td><td>${b.n}</td><td>${pct(b.firstPass,b.n)}</td><td>${b.failedTasks}</td></tr>`).join('')}</tbody></table>
+    <p class="sc-suggest sc-${x.suggestion.kind}">${safe(x.suggestion.text)}</p>${x.suggestion.to!=null?`<button class="btn btn-secondary btn-sm" onclick="switchTab('tickets');openTicketSettings()">Open scoring settings</button>`:''}</section>
+  <section class="delivery-panel"><h3>Runs per week</h3><div class="sc-bars" role="img" aria-label="Agent runs per week, last 8 weeks">${x.weeks.map(w=>`<div class="sc-bar" title="${new Date(w.start).toLocaleDateString()}: ${w.ok} ready, ${w.bad} not"><i style="height:${w.bad/max*100}%" class="bad"></i><i style="height:${w.ok/max*100}%" class="ok"></i><span>${new Date(w.start).toLocaleDateString(undefined,{month:'short',day:'numeric'})}</span></div>`).join('')}</div><p class="delivery-muted"><span class="sc-key ok"></span> pull request ready <span class="sc-key bad"></span> failed or no changes</p>
+    <h3 style="margin-top:14px">Most common failure reasons</h3>${x.reasons.length?`<ul class="sc-reasons">${x.reasons.map(([k,n])=>`<li><b>${n}×</b> ${safe(k)}</li>`).join('')}</ul>`:'<p class="delivery-muted">No failed runs in this period.</p>'}</section></div>`;
+}
+function installScorecardUI(){
+  const css=document.createElement('style');
+  css.textContent=`.sc-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0}.sc-tile{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:4px}.sc-tile span{font-size:.75rem;color:var(--muted)}.sc-tile b{font-size:1.5rem}.sc-tile small{font-size:.72rem;color:var(--muted)}.sc-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px}.sc-suggest{margin:12px 0 8px;padding:10px;border-radius:8px;background:var(--surface2);font-size:.85rem}.sc-raise{border-left:3px solid var(--yellow)}.sc-lower{border-left:3px solid #2dd4bf}.sc-keep{border-left:3px solid var(--green)}.sc-wait{border-left:3px solid var(--border)}.sc-bars{display:flex;align-items:flex-end;gap:8px;height:140px;padding-top:6px}.sc-bar{flex:1;height:100%;display:flex;flex-direction:column-reverse;position:relative;padding-bottom:18px}.sc-bar i{display:block;width:100%}.sc-bar i.ok{background:#2dd4bf;border-radius:4px 4px 0 0}.sc-bar i.bad{background:var(--red);opacity:.75}.sc-bar span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:.62rem;color:var(--muted)}.sc-key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 8px}.sc-key.ok{background:#2dd4bf}.sc-key.bad{background:var(--red)}.sc-reasons{list-style:none;padding:0;font-size:.85rem}.sc-reasons li{padding:4px 0}@media(max-width:800px){.sc-grid{grid-template-columns:minmax(0,1fr)}}`;
+  document.head.appendChild(css);
+  const tab=document.createElement('div');tab.className='tab';tab.textContent='Agent Scorecard';tab.onclick=()=>switchTab('scorecard');document.querySelector('.tabs').appendChild(tab);
+  const view=document.createElement('div');view.id='scorecard-view';view.className='delivery-view';view.style.display='none';document.getElementById('tickets-view').after(view);
+}
+/* -- SIMILAR TICKETS AND RECURRING PROBLEMS --
+   Plain TF-IDF word matching in the browser (no AI, nothing sent anywhere), so the reasons are visible.
+   A ticket for a problem that already has a task can be linked to it: one fix closes them all, and the
+   intake API reports that task's progress for every linked ticket. */
+const SIM_MIN=0.35,SIM_WINDOW_DAYS=120,RECUR_DAYS=30;
+const SIM_STOP=new Set('the and for are but not you all any can had her was one our out has have this that with from they will what when your which their there been were than then them into some more also just only over such very after before about when while where shows show does doesnt dont cant wont page app user users please thanks thank hello team issue problem error get gets got still again every each would could should click clicked'.split(' '));
+let simCache=null,ticketClusterView=null;
+function simTokens(t){
+  const words=(String(t.title||'')+' '+String(t.title||'')+' '+[t.description,t.steps,t.actual,t.module].filter(Boolean).join(' ')).toLowerCase().match(/[a-z][a-z0-9]{2,}/g)||[];
+  return words.filter(w=>!SIM_STOP.has(w)).map(w=>w.replace(/(ing|ed|es|s)$/,'')).filter(w=>w.length>2);
+}
+function simIndex(){
+  const sig=tickets.length+'|'+tickets.reduce((m,t)=>t.updatedAt>m?t.updatedAt:m,'');
+  if(simCache&&simCache.sig===sig)return simCache;
+  const since=Date.now()-SIM_WINDOW_DAYS*864e5,pool=tickets.filter(t=>t.status!=='dismissed'&&Date.parse(t.receivedAt||t.updatedAt||0)>=since).slice(0,500);
+  const tf=new Map(),df=new Map();
+  for(const t of pool){const c=new Map();for(const w of simTokens(t))c.set(w,(c.get(w)||0)+1);tf.set(t.id,c);for(const w of c.keys())df.set(w,(df.get(w)||0)+1);}
+  const N=pool.length||1,vec=new Map();
+  for(const [id,c] of tf){const v=new Map();let n=0;for(const [w,k] of c){const x=(1+Math.log(k))*Math.log(1+N/df.get(w));v.set(w,x);n+=x*x;}n=Math.sqrt(n)||1;for(const [w,x] of v)v.set(w,x/n);vec.set(id,v);}
+  return simCache={sig,pool,vec};
+}
+function simScore(a,b){if(!a||!b)return 0;let s=0;const [x,y]=a.size<b.size?[a,b]:[b,a];for(const [w,v] of x){const u=y.get(w);if(u)s+=v*u;}return s;}
+// Up to 5 tickets that look like the same problem, best match first.
+function similarTickets(t,min=SIM_MIN){
+  const ix=simIndex(),v=ix.vec.get(t.id);if(!v)return [];
+  return ix.pool.filter(x=>x.id!==t.id).map(x=>({t:x,sim:simScore(v,ix.vec.get(x.id))})).filter(r=>r.sim>=min).sort((a,b)=>b.sim-a.sim).slice(0,5);
+}
+// Groups of 2+ similar tickets received in the last RECUR_DAYS days, biggest first.
+function ticketClusters(days=RECUR_DAYS){
+  const ix=simIndex(),since=Date.now()-days*864e5,list=ix.pool.filter(t=>Date.parse(t.receivedAt||t.updatedAt||0)>=since);
+  const parent=new Map(list.map(t=>[t.id,t.id])),find=x=>{while(parent.get(x)!==x){parent.set(x,parent.get(parent.get(x)));x=parent.get(x);}return x;};
+  for(let i=0;i<list.length;i++)for(let j=i+1;j<list.length;j++)if(simScore(ix.vec.get(list[i].id),ix.vec.get(list[j].id))>=SIM_MIN)parent.set(find(list[i].id),find(list[j].id));
+  const groups=new Map();for(const t of list){const r=find(t.id);if(!groups.has(r))groups.set(r,[]);groups.get(r).push(t);}
+  return [...groups.values()].filter(g=>g.length>1).map(g=>{
+    g.sort((a,b)=>String(b.receivedAt).localeCompare(String(a.receivedAt)));
+    const routed=g.find(t=>t.status==='routed'&&t.routing?.taskId),task=routed&&tasks.find(x=>x.id===routed.routing.taskId);
+    return {ids:g.map(t=>t.id),title:(routed||g[g.length-1]).title,count:g.length,open:g.filter(t=>t.status==='new'||t.status==='scored').length,
+      customers:new Set(g.map(t=>t.customer||t.reporter?.email||t.reporter?.name).filter(Boolean)).size,latest:g[0].receivedAt,task,modules:[...new Set(g.map(t=>t.module).filter(Boolean))]};
+  }).sort((a,b)=>b.count-a.count||String(b.latest).localeCompare(String(a.latest)));
+}
+function recurringPanel(){
+  const top=ticketClusters().slice(0,5);if(!top.length)return '';
+  return `<details class="delivery-panel recurring" open><summary><strong>Recurring problems</strong> <span class="delivery-muted">· last ${RECUR_DAYS} days · ${top.length} group${top.length>1?'s':''} of similar tickets</span></summary><ol class="recurring-list">${top.map((c,i)=>`<li><div><strong>${safe(c.title)}</strong><br><span class="delivery-muted">${c.count} tickets${c.customers?` from ${c.customers} reporter${c.customers>1?'s':''}`:''}${c.modules.length?' · '+safe(c.modules.join(', ')):''}${c.open?` · ${c.open} awaiting decision`:''}${c.task?` · task: ${safe(STAT_LBL[c.task.status]||c.task.status)}`:' · no task yet'}</span></div><button class="btn btn-secondary btn-sm" onclick="showTicketCluster(${i})">Show tickets</button></li>`).join('')}</ol></details>`;
+}
+function showTicketCluster(i){const c=ticketClusters().slice(0,5)[i];if(!c)return;ticketClusterView={ids:c.ids,title:c.title};renderTickets();}
+function similarBlock(t){
+  if(t.status==='dismissed')return '';
+  const sim=similarTickets(t);if(!sim.length)return '';
+  const open=t.status==='new'||t.status==='scored',blocked=!!t.score?.blocked?.length;
+  const rows=sim.map(({t:x,sim:v})=>{
+    const task=x.status==='routed'&&x.routing?.taskId&&tasks.find(k=>k.id===x.routing.taskId);
+    const canLink=open&&task&&task.status!=='done'&&!(blocked&&x.routing.decision==='agent');
+    return `<li><span class="delivery-chip">${Math.round(v*100)}% alike</span> ${safe(x.title)} <span class="delivery-muted">· ${safe(x.source)}${x.externalId?' '+safe(x.externalId):''} · ${safe(x.status)}${task?' · task '+safe(STAT_LBL[task.status]||task.status):''}</span>${canLink?` <button class="btn btn-secondary btn-sm" data-link-ticket="${safe(t.id)}" data-link-to="${safe(x.id)}">Link to its task</button>`:''}</li>`;
+  }).join('');
+  return `<details class="delivery-details sim-tickets"><summary>${sim.length} similar ticket${sim.length>1?'s':''}${sim.some(r=>r.t.status==='routed')?' (one already has a task)':''}</summary><ul class="sim-list">${rows}</ul><p class="delivery-muted">Matched on shared words in the title and description. Check before linking.</p></details>`;
+}
+// Routes an open ticket to the task already created for a similar ticket. Returns '' or an error.
+function linkTicketToTask(id,otherId){
+  const t=tickets.find(x=>x.id===id),o=tickets.find(x=>x.id===otherId);
+  if(!t||!o)return 'Ticket not found.';
+  if(!(t.status==='new'||t.status==='scored'))return 'Only tickets awaiting a decision can be linked.';
+  const task=o.routing?.taskId&&tasks.find(x=>x.id===o.routing.taskId);
+  if(!task)return 'That ticket has no task to link to.';
+  if(task.status==='done')return 'That task is already done. Route this ticket on its own instead.';
+  if(!t.score)rescoreTicket(t);
+  if(t.score.blocked.length&&o.routing.decision==='agent')return 'This ticket mentions patient data, security or an outage, so it can\'t join a Dev Agent task.';
+  const at=new Date().toISOString();
+  t.status='routed';t.routing={decision:o.routing.decision,recommended:t.score.recommendation,score:t.score.value,overridden:false,note:`Same problem as "${o.title}"`,by:currentUser,at,taskId:task.id,linkedTo:o.id};
+  const prev=clone(task);task.delivery.linkedTickets=[...new Set([...(task.delivery.linkedTickets||[]),t.id])];
+  markDeliveryPending(task);recordEvent('task',task.id,'ticket_linked',prev,task,{ticketId:t.id});save();
+  saveTicket(t);return '';
+}
 /* Support Tickets tab UI */
 let ticketQuery='';
 function ticketScoreClass(t){if(!t.score)return '';if(t.score.blocked.length)return 'blocked';return t.score.recommendation==='agent'?'agent':'human';}
@@ -2492,31 +2867,34 @@ function renderTickets(){
   el.innerHTML=`<div class="delivery-row"><h2>Support Tickets</h2><div class="delivery-actions"><button class="btn btn-secondary" onclick="openTicketEmail()">From email</button><button class="btn btn-secondary" onclick="openTicketImport()">Import .md</button><button class="btn btn-secondary" onclick="openTicketSettings()">Scoring</button><button class="btn btn-primary" onclick="openTicketEditor()">+ Ticket</button></div></div>
   <p class="delivery-muted">Each ticket is scored for how safely a Dev Agent could fix it (0–100, agent at ${safe(ticketSettings.threshold)} or above). A person confirms or overrides every assignment.${ticketsCloudReady?'':' Tickets are saved on this device only until support_tickets.sql is applied.'}</p>
   <div class="ticket-bar"><div class="ticket-tabs" role="tablist">${[['open',`Awaiting decision (${open.length})`],['routed','Routed'],['dismissed','Dismissed'],['all','All']].map(([k,l])=>`<button role="tab" aria-selected="${ticketFilter===k}" class="ticket-tab${ticketFilter===k?' on':''}" onclick="ticketFilter='${k}';renderTickets()">${l}</button>`).join('')}</div><input id="ticket-search" class="search" placeholder="Search tickets" aria-label="Search tickets" value="${safe(ticketQuery)}" oninput="ticketQuery=this.value;renderTicketList()"><span class="delivery-muted">${agentN} recommended for the Dev Agent · ${open.length-agentN} for developers</span></div>
-  <div id="ticket-list"></div>`;
+  ${recurringPanel()}<div id="ticket-list"></div>`;
   renderTicketList();
 }
 function renderTicketList(){
   const el=document.getElementById('ticket-list');if(!el)return;
   const q=ticketQuery.trim().toLowerCase();
-  const list=tickets.filter(t=>(ticketFilter==='all'||(ticketFilter==='open'?(t.status==='new'||t.status==='scored'):t.status===ticketFilter))&&(!activeProjectId||t.projectId===activeProjectId||!t.projectId)&&(!q||ticketText(t).toLowerCase().includes(q)||(t.reporter?.name||'').toLowerCase().includes(q)||(t.reporter?.email||'').toLowerCase().includes(q)));
-  el.innerHTML=list.map(ticketCard).join('')||`<div class="delivery-panel">${tickets.length?'No tickets match this view.':'No tickets yet. Add one with + Ticket, paste an email with From email, or import a Markdown file.'}</div>`;
+  const cluster=ticketClusterView?new Set(ticketClusterView.ids):null;
+  const list=tickets.filter(t=>cluster?cluster.has(t.id):(ticketFilter==='all'||(ticketFilter==='open'?(t.status==='new'||t.status==='scored'):t.status===ticketFilter))&&(!activeProjectId||t.projectId===activeProjectId||!t.projectId)&&(!q||ticketText(t).toLowerCase().includes(q)||(t.reporter?.name||'').toLowerCase().includes(q)||(t.reporter?.email||'').toLowerCase().includes(q)));
+  el.innerHTML=(cluster?`<div class="delivery-panel cluster-bar"><strong>Showing ${list.length} similar tickets: "${safe(ticketClusterView.title)}"</strong> <button class="btn btn-secondary btn-sm" onclick="ticketClusterView=null;renderTickets()">Show all tickets</button></div>`:'')+list.map(ticketCard).join('')||`<div class="delivery-panel">${tickets.length?'No tickets match this view.':'No tickets yet. Add one with + Ticket, paste an email with From email, or import a Markdown file.'}</div>`;
   el.querySelectorAll('[data-open-work]').forEach(b=>b.onclick=()=>openModal(b.dataset.openWork));
   el.querySelectorAll('[data-route]').forEach(b=>b.onclick=()=>{const id=b.dataset.ticket,err=routeTicket(id,b.dataset.route,{assignee:document.getElementById('tk-assignee-'+id)?.value,reviewer:document.getElementById('tk-reviewer-'+id)?.value,note:document.getElementById('tk-note-'+id)?.value});if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderAll();});
+  el.querySelectorAll('[data-link-ticket]').forEach(b=>b.onclick=()=>{const err=linkTicketToTask(b.dataset.linkTicket,b.dataset.linkTo);if(err){const m=document.getElementById('tk-msg-'+b.dataset.linkTicket);if(m){m.textContent=err;m.style.display='block';}else deliveryNotice(err);}else renderAll();});
   el.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>{const id=b.dataset.dismiss,err=dismissTicket(id,document.getElementById('tk-note-'+id)?.value);if(err){const m=document.getElementById('tk-msg-'+id);m.textContent=err;m.style.display='block';}else renderTickets();});
 }
 function ticketCard(t){
   const s=t.score,cls=ticketScoreClass(t),rec=s?.recommendation,p=projects.find(p=>p.id===t.projectId);
   const meta=[t.source,t.reporter?.name||t.reporter?.email,t.receivedAt&&new Date(t.receivedAt).toLocaleDateString(),t.priority,p?.name||t.projectName,t.module].filter(Boolean).map(safe).join(' · ');
   const dup=(t.status==='new'||t.status==='scored')&&ticketDuplicate(t);
-  const decided=t.status==='routed'?`<p class="ticket-decided">Routed to <strong>${safe(ROUTE_LABEL[t.routing.decision])}</strong> by ${safe(t.routing.by)} on ${safe(new Date(t.routing.at).toLocaleDateString())}${t.routing.overridden?` (overrode ${safe(ROUTE_LABEL[t.routing.recommended])}: ${safe(t.routing.note)})`:''}. <button class="btn btn-secondary btn-sm" data-open-work="${safe(t.routing.taskId)}">Open work item</button></p>`
+  const decided=t.status==='routed'?`<p class="ticket-decided">${t.routing.linkedTo?'Linked to the existing task for the same problem; routed':'Routed'} to <strong>${safe(ROUTE_LABEL[t.routing.decision])}</strong> by ${safe(t.routing.by)} on ${safe(new Date(t.routing.at).toLocaleDateString())}${t.routing.overridden?` (overrode ${safe(ROUTE_LABEL[t.routing.recommended])}: ${safe(t.routing.note)})`:''}. <button class="btn btn-secondary btn-sm" data-open-work="${safe(t.routing.taskId)}">Open work item</button></p>`
     :t.status==='dismissed'?`<p class="ticket-decided">Dismissed by ${safe(t.routing?.by)}: ${safe(t.routing?.note)} <button class="btn btn-secondary btn-sm" onclick="reopenTicket('${safe(t.id)}');renderTickets()">Reopen</button></p>`
     :`<div class="ticket-decide"><div class="form-row"><div class="form-group"><label for="tk-assignee-${safe(t.id)}">Developer (owner)</label><select id="tk-assignee-${safe(t.id)}"><option value="">Choose developer</option>${members.map(m=>`<option value="${safe(m.name)}">${safe(m.name)}</option>`).join('')}</select></div><div class="form-group"><label for="tk-reviewer-${safe(t.id)}">Reviewer for agent work</label><select id="tk-reviewer-${safe(t.id)}">${memberOptions('','Choose reviewer')}</select></div></div>
       <div class="form-group"><label for="tk-note-${safe(t.id)}">Note${rec?` (required to override or dismiss)`:''}</label><input id="tk-note-${safe(t.id)}" type="text" placeholder="Why, in a sentence"></div>
       <p class="ticket-msg" id="tk-msg-${safe(t.id)}" role="alert"></p>
-      <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
+      <div class="delivery-actions"><button class="btn ${rec==='agent'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="agent"${s?.blocked.length?' disabled title="Blocked tickets go to a Human Developer"':''}>Assign to Dev Agent</button><button class="btn ${rec==='human'?'btn-primary':'btn-secondary'}" data-ticket="${safe(t.id)}" data-route="human">Assign to Human Developer</button><button class="btn btn-secondary" onclick="openTicketEditor('${safe(t.id)}')">Edit</button><button class="btn btn-secondary" onclick="openBriefAssistant('${safe(t.id)}')"${briefBlocked(t)?' disabled title="Patient-data tickets are briefed by hand"':''}>${t.brief?'Edit brief':'Draft brief'}</button><button class="btn btn-secondary" data-dismiss="${safe(t.id)}">Dismiss</button></div></div>`;
   return `<article class="delivery-panel ticket ${cls}"><div class="ticket-head"><div class="ticket-score ${cls}" title="Agent suitability score"><b>${s?s.value:'–'}</b><span>${s?'/ 100':'unscored'}</span></div><div class="ticket-main"><h3>${safe(t.title)}</h3><p class="delivery-muted">${meta}${t.sourceUrl&&httpUrl(t.sourceUrl)?` · <a href="${safe(t.sourceUrl)}" target="_blank" rel="noopener noreferrer">Original ticket</a>`:''}</p>
-    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}</p></div></div>
-    <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
+    <p class="ticket-rec">${s?(s.blocked.length?`<span class="delivery-chip tc-block">Human Developer: blocked</span>`:`<span class="delivery-chip tc-${rec}">Recommended: ${ROUTE_LABEL[rec]}</span>`):''}${dup?` <span class="delivery-chip">Possible duplicate of "${safe(dup.title)}"</span>`:''}${t.externalScore?` <span class="delivery-chip" title="Score sent by the source system">${safe(t.externalScore.by||t.source)} score: ${safe(t.externalScore.value)}${t.externalScore.recommendation?' ('+safe(ROUTE_LABEL[t.externalScore.recommendation])+')':''}</span>`:''}${t.status==='routed'?` <span class="delivery-chip">Routed</span>`:''}${t.routing?.linkedTo?` <span class="delivery-chip">Linked to an existing task</span>`:''}${t.brief?` <span class="delivery-chip tc-agent">Brief ready${t.brief.questions?.length?` · ${t.brief.questions.length} question${t.brief.questions.length>1?'s':''} for the reporter`:''}</span>`:''}</p></div></div>
+    ${similarBlock(t)}
+    <details class="delivery-details"><summary>Ticket details and why it scored ${s?s.value:''}</summary><div class="ticket-cols"><div><p style="white-space:pre-wrap">${safe(t.description)}</p>${t.steps?`<h4>Steps to reproduce</h4><p style="white-space:pre-wrap">${safe(t.steps)}</p>`:''}${t.expected?`<h4>Expected</h4><p style="white-space:pre-wrap">${safe(t.expected)}</p>`:''}${t.actual?`<h4>Actual</h4><p style="white-space:pre-wrap">${safe(t.actual)}</p>`:''}${t.criteria?`<h4>Acceptance criteria</h4><p style="white-space:pre-wrap">${safe(t.criteria)}</p>`:''}${t.brief?briefSummary(t.brief):''}</div><div><h4>Why this score</h4><ul class="ticket-reasons"><li><span>${safe(ticketSettings.base)}</span>Starting score</li>${ticketReasons(t)}</ul></div></div></details>
     ${decided}</article>`;
 }
 /* Ticket editor (new, edit, from email) with live score */
@@ -2585,7 +2963,7 @@ function saveTicketSettingsForm(){const s=readTicketSettingsForm();if(typeof s==
 function resetTicketSettings(){ticketSettings=defaultTicketSettings();openTicketSettings();}
 function installTicketsUI(){
   const css=document.createElement('style');
-  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}.tks-rule input[type=number],.tks-rule input[type=text]{width:100%;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;color:var(--text);font-family:inherit;font-size:.85rem;outline:none}.tks-rule input[type=number]:focus,.tks-rule input[type=text]:focus{border-color:var(--accent)}.tks-rule.tks-block input[type=text]{grid-column:2/-1}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.tks-rule.tks-block input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
+  css.textContent=`.ticket-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}.ticket-bar .search{max-width:260px}.ticket-tabs{display:flex;gap:4px;flex-wrap:wrap}.ticket-tab{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:.82rem}.ticket-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}.ticket{border-left:3px solid var(--border)}.ticket.agent{border-left-color:#2dd4bf}.ticket.human{border-left-color:var(--accent)}.ticket.blocked{border-left-color:var(--red)}.ticket-head{display:flex;gap:16px;align-items:flex-start}.ticket-main{flex:1}.ticket-main h3{margin-bottom:4px}.ticket-score{display:flex;flex-direction:column;align-items:center;justify-content:center;width:64px;height:64px;border-radius:12px;background:var(--surface2);flex:none}.ticket-score b{font-size:1.4rem;line-height:1}.ticket-score span{font-size:.65rem;color:var(--muted)}.ticket-score.agent b{color:#2dd4bf}.ticket-score.human b{color:var(--accent)}.ticket-score.blocked b{color:var(--red)}.ticket-rec{margin-top:6px}.tc-agent{background:rgba(45,212,191,.15);color:#2dd4bf}.tc-human{background:rgba(79,142,247,.15)}.tc-block{background:rgba(247,100,100,.15);color:var(--red)}.ticket-cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}.ticket-cols h4{margin:12px 0 4px;font-size:.85rem}.ticket-reasons{list-style:none;padding:0;margin:0;font-size:.82rem}.ticket-reasons li{display:flex;gap:10px;padding:3px 0}.ticket-reasons li span{min-width:84px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}.tr-plus span{color:#2dd4bf!important}.tr-minus span{color:var(--yellow)!important}.tr-block span{color:var(--red)!important}.ticket-decide{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}.ticket-decided{margin-top:12px;font-size:.85rem}.ticket-msg{display:none;color:var(--red);font-size:.82rem;margin:6px 0}.recurring summary{cursor:pointer}.recurring-list{margin:10px 0 0 18px}.recurring-list li{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--border)}.sim-tickets{margin-top:10px}.sim-list{list-style:none;padding:0;margin:0 0 6px}.sim-list li{padding:4px 0;font-size:.85rem}.cluster-bar{display:flex;gap:10px;align-items:center;justify-content:space-between}#tickets-view .btn:disabled{opacity:.4;cursor:not-allowed}#tk-live{display:flex;gap:14px;align-items:flex-start;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:14px}.tks-rule{display:grid;grid-template-columns:minmax(0,1.4fr) 80px minmax(0,1.6fr);gap:8px;align-items:center;margin-bottom:6px}.tks-rule .delivery-check{padding:0}.tks-rule input[type=number],.tks-rule input[type=text]{width:100%;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;color:var(--text);font-family:inherit;font-size:.85rem;outline:none}.tks-rule input[type=number]:focus,.tks-rule input[type=text]:focus{border-color:var(--accent)}.tks-rule.tks-block input[type=text]{grid-column:2/-1}#tks-body h4{margin:16px 0 4px}@media(max-width:700px){.ticket-cols{grid-template-columns:minmax(0,1fr)}.tks-rule{grid-template-columns:minmax(0,1fr) 70px}.tks-rule input[type=text]{grid-column:1/-1}.tks-rule.tks-block input[type=text]{grid-column:1/-1}.ticket-head{gap:10px}}`;
   document.head.appendChild(css);
   const tab=document.createElement('div');tab.className='tab';tab.innerHTML='Support Tickets <span id="ticket-count"></span>';tab.onclick=()=>switchTab('tickets');document.querySelector('.tabs').appendChild(tab);
   const view=document.createElement('div');view.id='tickets-view';view.className='delivery-view';document.getElementById('reviews-view').after(view);
@@ -2622,6 +3000,50 @@ function agentRunLinks(r){
   const links=[['Run log',r.runUrl],['Pull request',r.prUrl]].filter(([,u])=>u&&httpUrl(u)).map(([l,u])=>`<a href="${safe(u)}" target="_blank" rel="noopener noreferrer">${l}</a>`).join(' | ');
   return `${r.mode==='dry_run'?'Dry run':'Agent run'}: <strong>${safe(AGENT_STATUS_LABEL[r.status]||r.status)}</strong> on ${safe(r.repo)} (${safe(r.branch)})${links?' | '+links:''}${agentFailureText(r)?' | <span style="color:var(--red)">'+safe(agentFailureText(r))+'</span>':''}`;
 }
+/* -- REVISIONS: send a reviewer's or the requirements check's notes back to the Dev Agent --
+   The workflow runs on the existing hfh-agent/<key> branch and updates the same pull request. */
+const AGENT_MAX_REVISIONS=3;
+function reviseOffered(t){const d=t?.delivery,r=d?.agentRun;return !!r&&r.mode!=='dry_run'&&/^hfh-agent\/[a-z0-9]{8,40}$/.test(r.branch||'')&&!!d.prUrl&&!agentRunActive(r)&&d.prCheck?.state!=='merged'&&d.prCheck?.state!=='closed'&&(d.revisions||[]).length<AGENT_MAX_REVISIONS;}
+// Why a revision is worth sending now, or '' when it isn't.
+function reviseReason(t){
+  if(!reviseOffered(t))return '';const d=t.delivery;
+  if(d.reviewStatus==='changes_requested'&&d.reviewNotes)return 'The reviewer asked for changes.';
+  if(d.prCheck?.status==='completed'&&d.prCheck.conclusion==='failure')return 'The requirements check found problems.';
+  return '';
+}
+function buildRevisionBrief(t){
+  const d=t.delivery,parts=[];
+  if(d.reviewStatus==='changes_requested'&&d.reviewNotes)parts.push(`### Reviewer's notes (${members.find(m=>m.id===d.reviewer)?.name||'reviewer'})\n${d.reviewNotes}`);
+  if(d.prCheck?.conclusion==='failure'&&d.prCheck.report)parts.push(`### Requirements check report\n${d.prCheck.report.replace(/<!--[\s\S]*?-->/g,'').slice(0,4000)}`);
+  return `${buildAgentBrief(t)}\n\n## Revision requested (revision ${(d.revisions||[]).length+1})\nThis branch already has your earlier work on pull request ${d.prUrl}. Fix only the points below, keep everything else, and say in the summary how each point was addressed.\n\n${parts.join('\n\n')||'No notes were given.'}`;
+}
+async function sendRevision(t,opts={}){
+  if(!t)return;
+  const say=(m,k)=>{if(opts.fromInbox)deliveryNotice(m);else agentMsg(m,k);};
+  if(!reviseReason(t))return say('There is nothing to send: the agent needs reviewer notes or a failed requirements check on an open agent pull request.','error');
+  if(!agentApiAvailable())return say('Revisions need the hosted board on Vercel.','error');
+  const pass=localStorage.getItem(AGENT_PASS_KEY);
+  if(!pass)return say('Open the task and click Run Agent on GitHub once to enter the agent passphrase, then send the notes again.','error');
+  const d=t.delivery,old=d.agentRun;
+  say('Sending the notes to the Dev Agent...');const b=document.getElementById('d-revise');if(b)b.disabled=true;
+  let res,data;
+  try{
+    res=await fetch('/api/agent-run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:pass,repo:old.repo,baseBranch:old.baseBranch,taskId:t.id,title:t.title,brief:buildRevisionBrief(t),mode:'claude',reviseBranch:old.branch})});
+    data=await res.json().catch(()=>({}));
+  }catch(e){if(b)b.disabled=false;return say('Could not reach the agent service: '+e.message,'error');}
+  if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);if(b)b.disabled=false;return say('The saved agent passphrase was not accepted. Open the task and run the agent once to enter it again.','error');}
+  if(!res.ok){if(b)b.disabled=false;return say('Revision not started: '+(data.error||'HTTP '+res.status),'error');}
+  const prev=clone(t),n=(d.revisions||[]).length+1;
+  d.revisions=[...(d.revisions||[]),{n,at:isoNow(),by:currentUser,runKey:data.runKey,notes:(d.reviewNotes||'').slice(0,2000),check:d.prCheck?.conclusion==='failure'}];
+  d.agentRun={key:data.runKey,mode:'claude',repo:data.repo||old.repo,baseBranch:old.baseBranch,branch:old.branch,revision:n,reviseOf:old.key,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:d.prUrl,conclusion:null,checkedAt:null,finishedAt:null,error:''};
+  d.agentStatus='queued';d.approval=null;d.reviewStatus='draft';d.submittedAt=null;
+  if(['ready','testing'].includes(t.status))t.status='inprogress';
+  const log=recordAgentRun(t,'claude_code',`Claude Code revision ${n} (${data.runKey}) on ${old.repo}`);log.externalKey=data.runKey;log.status='queued';saveAgentRuns();
+  recordEvent('task',t.id,'agent_revision_started',prev,t,{runKey:data.runKey,revision:n});
+  markDeliveryPending(t);save();renderAll();refreshOpenAgentForm(t);
+  say(`Revision ${n} started. The agent is updating the same pull request; this card updates by itself.`,'ok');
+  if(typeof setTimeout==='function')setTimeout(()=>pollAgentRuns(true),5000);
+}
 function renderAgentRunPanel(task){
   const el=document.getElementById('d-agent-run'),btn=document.getElementById('d-run-agent');if(!el||!btn)return;
   const r=task?.delivery?.agentRun,active=agentRunActive(r);
@@ -2629,6 +3051,8 @@ function renderAgentRunPanel(task){
   btn.disabled=active;
   el.innerHTML=r?`${agentRunLinks(r)}<br>Started by ${safe(r.startedBy||'Unknown')}, ${safe(new Date(r.startedAt).toLocaleString())}${r.checkedAt?' | Last checked '+safe(new Date(r.checkedAt).toLocaleTimeString()):''}${active?' <button type="button" class="btn btn-secondary btn-sm" onclick="pollAgentRuns(true)">Check Now</button>':''}`
     :'Runs Claude Code in GitHub Actions on the repository below. It opens a draft pull request and sends the result to the human reviewer.';
+  const why=reviseReason(task);
+  if(why)el.innerHTML+=`<div class="delivery-panel" style="margin-top:10px"><strong>${safe(why)}</strong><br><span class="delivery-muted">The Dev Agent can fix this on the same pull request (revision ${(task.delivery.revisions||[]).length+1} of ${AGENT_MAX_REVISIONS}). The reviewer still approves the result.</span><div class="delivery-actions" style="margin-top:8px"><button type="button" class="btn btn-primary btn-sm" id="d-revise" onclick="sendRevision(tasks.find(x=>x.id===editId))">Send notes to Dev Agent</button></div></div>`;
 }
 function agentMsg(text,kind=''){const el=document.getElementById('d-agent-msg');if(!el)return;el.textContent=text||'';el.style.color=kind==='error'?'var(--red)':kind==='ok'?'var(--green)':'';el.style.display=text?'block':'none';}
 function agentApiAvailable(){return typeof fetch==='function'&&typeof location!=='undefined'&&/^https?:$/.test(location.protocol);}
@@ -2677,7 +3101,7 @@ async function confirmAgentRun(){
   d.agentRun={key:data.runKey,mode:data.mode||mode,repo:data.repo,baseBranch:data.baseBranch,branch:data.branch,workflowUrl:data.workflowUrl||'',startedAt:data.startedAt||isoNow(),startedBy:currentUser,status:'queued',runUrl:'',prUrl:'',conclusion:null,checkedAt:null,finishedAt:null,error:''};
   d.agentStatus='queued';if(mode!=='dry_run')d.agentOwner=d.agentOwner||'Claude Code (GitHub Actions)';
   // The new run's branch replaces the previous run's links, so the card never shows a stale PR.
-  d.branch=data.branch||'';d.commit='';d.prUrl='';
+  d.branch=data.branch||'';d.commit='';d.prUrl='';d.revisions=[];
   // A new run replaces whatever was reviewed before.
   if(d.approval||d.reviewStatus!=='draft'){d.approval=null;d.reviewStatus='draft';d.submittedAt=null;d.reviewNotes='';}
   if(d.agentQuestion){d.reviewQuestion='';d.reviewKind='implementation';d.agentQuestion=false;}
@@ -2706,11 +3130,12 @@ function updateAgentRun(t,s,now){
   const note=(id,type,text,url='')=>{if(!d.evidence.some(e=>e.id===id))d.evidence.push({id,type,text,url,createdAt:r.checkedAt,author:'Claude Code agent'});};
   if(s.pr){
     r.prUrl=s.pr.url;d.prUrl=s.pr.url;d.branch=s.pr.branch||r.branch;if(s.pr.sha)d.commit=s.pr.sha;
-    note('agent-pr-'+r.key,'pr',`Draft PR #${s.pr.number} opened by ${r.mode==='dry_run'?'a dry run (no AI)':'Claude Code'}`,s.pr.url);
+    note('agent-pr-'+r.key,'pr',r.revision?`Revision ${r.revision} pushed to PR #${s.pr.number} by Claude Code`:`Draft PR #${s.pr.number} opened by ${r.mode==='dry_run'?'a dry run (no AI)':'Claude Code'}`,s.pr.url);
     if(s.pr.summary)note('agent-summary-'+r.key,'note','Agent summary:\n'+String(s.pr.summary).slice(0,4000));
   }
   if(!AGENT_TERMINAL.includes(status))return true;
   r.finishedAt=r.checkedAt;
+  if(!(d.agentHistory||[]).some(h=>h.key===r.key))d.agentHistory=[...(d.agentHistory||[]),{key:r.key,mode:r.mode,revision:r.revision||0,startedAt:r.startedAt,finishedAt:r.finishedAt,status,failure:status==='failed'?String(agentFailureText(r)||r.error||'').slice(0,160):''}].slice(-30);
   if(r.runUrl)note('agent-log-'+r.key,'note',`${r.mode==='dry_run'?'Dry run':'Agent run'} ${r.key.slice(0,8)} finished: ${s.conclusion||status}`,r.runUrl);
   if(d.reviewer){
     d.approval=null;d.reviewNotes='';d.submittedAt=r.finishedAt;d.reviewStatus='pending';
@@ -2827,7 +3252,7 @@ async function pollAgentRuns(force=false){
     for(const t of active){
       const r=t.delivery.agentRun;
       try{
-        const res=await fetch(`/api/agent-status?repo=${encodeURIComponent(r.repo)}&key=${encodeURIComponent(r.key)}`,{headers:{'x-agent-passphrase':pass},cache:'no-store'});
+        const res=await fetch(`/api/agent-status?repo=${encodeURIComponent(r.repo)}&key=${encodeURIComponent(r.key)}${r.revision?'&branch='+encodeURIComponent(r.branch):''}`,{headers:{'x-agent-passphrase':pass},cache:'no-store'});
         const data=await res.json().catch(()=>({}));
         if(res.status===401){localStorage.removeItem(AGENT_PASS_KEY);break;}
         if(!res.ok){r.error=data.error||('Status check failed (HTTP '+res.status+')');continue;}
@@ -2848,10 +3273,12 @@ async function pollAgentRuns(force=false){
 installDeliveryUI();
 installImportUI();
 installTicketsUI();
+installScorecardUI();
+installBriefUI();
 loadTicketsLocal();
 document.getElementById('current-user').textContent='Dev: '+currentUser;
 if(typeof supabase !== 'undefined'){
-  loadData();
+  startAuth();
 } else {
   loadLocal();
   setDbStatus('local','Local');

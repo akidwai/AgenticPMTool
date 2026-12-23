@@ -29,10 +29,12 @@ const get = (path, headers = {}) => ({ method: 'GET', url: path, headers });
   assert.equal(P.branchFor('6A4HT8N', 'Typo on the intake form: "Sumbit"!'), 'hfh/6A4HT8N-typo-on-the-intake-form-sumbit');
 
   // pr-brief
-  const env = { PR_REVIEW_KEY: 'review-secret', SUPABASE_URL: 'https://sb.test', SUPABASE_KEY: 'k' };
+  const env = { PR_REVIEW_KEY: 'review-secret', SUPABASE_URL: 'https://sb.test', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_k' };
   const H = { 'x-review-key': 'review-secret' };
   assert.equal((await call(brief.create({}, mockFetch({})), get('/api/pr-brief?repo=a/b&key=6A4HT8N', H))).statusCode, 503);
   assert.equal((await call(brief.create(env, mockFetch({})), get('/api/pr-brief?repo=a/b&key=6A4HT8N', { 'x-review-key': 'nope' }))).statusCode, 401);
+  const noDb = await call(brief.create({ PR_REVIEW_KEY: 'review-secret' }, mockFetch({})), get('/api/pr-brief?repo=a/b&key=6A4HT8N', H));
+  assert.equal(noDb.statusCode, 503); assert.match(noDb.json().error, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.equal((await call(brief.create(env, mockFetch({})), get('/api/pr-brief?repo=a/b&key=bad!', H))).statusCode, 400);
   const task = { id: 'mx9q2w6a4ht8n', title: 'Fix typo', description: 'd', status: 'inprogress', assignee: 'Alex Chen',
     delivery: { objective: 'o', criteria: 'Button says Submit', files: 'intake.html', constraints: 'c', commands: 'npm test', repoUrl: 'https://github.com/akidwai/AgenticPMTool', reviewer: 'm1' } };
@@ -80,5 +82,26 @@ const get = (path, headers = {}) => ({ method: 'GET', url: path, headers });
   res = await call(check.create(genv, mockFetch({ '/pulls?': [200, [{ ...pulls[1], merged_at: '2026-12-01' }]], '/check-runs': [200, { check_runs: [] }], '/comments': [200, []] })), get('/api/pr-check?repo=akidwai/AgenticPMTool&key=6A4HT8N'));
   assert.equal(res.json().pr.state, 'merged'); assert.equal(res.json().check, null);
 
-  console.log('Passed: pull request linking rules, branch names, brief auth/lookup/ambiguity/repo match/agent runs, check lookup, latest check run, report comment, not found, merged.');
+  // Private repo with a fine-grained token: check-runs is forbidden, so the result comes from Actions.
+  const fpulls = [{ ...pulls[1], head: { ref: 'hfh/6A4HT8N-fix', sha: 'sha9' } }];
+  f = mockFetch({
+    '/pulls?': [200, fpulls],
+    '/check-runs': [403, { message: 'Resource not accessible by personal access token' }],
+    '/actions/runs?head_sha=sha9': [200, { workflow_runs: [
+      { id: 10, name: 'Web production builds', status: 'completed', conclusion: 'success', created_at: '2026-12-03T10:05:00Z' },
+      { id: 11, name: 'HFH PR check', status: 'completed', conclusion: 'failure', created_at: '2026-12-03T10:00:00Z', html_url: 'https://github.com/r/11' },
+      { id: 12, name: 'HFH PR check', status: 'completed', conclusion: 'success', created_at: '2026-12-03T10:10:00Z', html_url: 'https://github.com/r/12' }] }],
+    '/actions/runs/12/jobs': [200, { jobs: [{ name: 'Find the board task', status: 'completed', conclusion: 'success' }, { name: 'HFH requirements check', status: 'completed', conclusion: 'success', html_url: 'https://github.com/j/99', completed_at: 'x' }] }],
+    '/comments': [200, []]
+  });
+  res = await call(check.create({ ...genv, PR_CHECK_REPOS: 'Healthforcehub/vela-all' }, f), get('/api/pr-check?repo=Healthforcehub/vela-all&key=6A4HT8N'));
+  assert.deepEqual(res.json().check, { status: 'completed', conclusion: 'success', url: 'https://github.com/j/99', completedAt: 'x' }, 'latest HFH PR check run, its requirements job');
+  f = mockFetch({ '/pulls?': [200, fpulls], '/check-runs': [403, {}], '/actions/runs?head_sha=sha9': [200, { workflow_runs: [{ id: 13, name: 'HFH PR check', status: 'in_progress', conclusion: null, created_at: 'z', html_url: 'https://github.com/r/13' }] }], '/actions/runs/13/jobs': [200, { jobs: [{ name: 'Find the board task', status: 'in_progress' }] }], '/comments': [200, []] });
+  res = await call(check.create({ ...genv, PR_CHECK_REPOS: 'Healthforcehub/vela-all' }, f), get('/api/pr-check?repo=Healthforcehub/vela-all&key=6A4HT8N'));
+  assert.equal(res.json().check.status, 'in_progress');
+  f = mockFetch({ '/pulls?': [200, fpulls], '/check-runs': [403, {}], '/actions/runs?head_sha=sha9': [200, { workflow_runs: [] }], '/comments': [200, []] });
+  res = await call(check.create({ ...genv, PR_CHECK_REPOS: 'Healthforcehub/vela-all' }, f), get('/api/pr-check?repo=Healthforcehub/vela-all&key=6A4HT8N'));
+  assert.equal(res.json().check, null);
+
+  console.log('Passed: Actions fallback for private repos, pull request linking rules, branch names, brief auth/lookup/ambiguity/repo match/agent runs, check lookup, latest check run, report comment, not found, merged.');
 })().catch(e => { console.error(e); process.exit(1); });

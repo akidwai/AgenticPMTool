@@ -16,6 +16,9 @@
 #
 # The board starts this workflow through its /api/agent-run endpoint. Claude edits the
 # working tree only; the final step commits, pushes hfh-agent/<run_key> and opens a draft PR.
+# Revisions: when the board starts the workflow ON an existing hfh-agent/<key> branch (after a
+# reviewer or the requirements check asks for changes), the final step pushes to that same branch,
+# updates the pull request description and comments on it, instead of opening a new pull request.
 
 name: HFH Agent Run
 run-name: "HFH agent ${{ inputs.run_key }}"
@@ -86,6 +89,8 @@ jobs:
             - Do not commit, push, create branches, or open pull requests. The workflow does that after you finish.
             - Run the verification commands from the brief where you can, and report the real results.
             - If the brief is ambiguous or blocked, make no risky guesses: explain what you need in the summary.
+            - If the brief has a "Revision requested" section, this branch already holds your earlier work:
+              change only what that section asks for, and keep everything else as it is.
             - Finish by writing `.hfh-agent/summary.md` with these sections:
               ## Summary
               ## Changed files
@@ -123,12 +128,14 @@ jobs:
           GH_TOKEN: ${{ secrets.HFH_AGENT_PR_TOKEN || secrets.GITHUB_TOKEN }}
           RUN_KEY: ${{ inputs.run_key }}
           TASK_TITLE: ${{ inputs.task_title }}
-          BASE_BRANCH: ${{ github.ref_name }}
+          REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
           MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          BRANCH="hfh-agent/$RUN_KEY"
+          # Started on an existing agent branch = a revision of that branch's pull request.
+          if [[ "$REF_NAME" =~ ^hfh-agent/[a-z0-9]{8,40}$ ]]; then REVISION=1; BRANCH="$REF_NAME"; else REVISION=0; BRANCH="hfh-agent/$RUN_KEY"; fi
+          BASE_BRANCH="$REF_NAME"
           if [ -f .hfh-agent/summary.md ]; then
             cp .hfh-agent/summary.md /tmp/summary.md
           else
@@ -139,17 +146,27 @@ jobs:
 
           git config user.name "hfh-agent[bot]"
           git config user.email "hfh-agent@users.noreply.github.com"
-          git checkout -b "$BRANCH"
+          [ "$REVISION" = 1 ] || git checkout -b "$BRANCH"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -q -m "HFH agent: $TASK_TITLE" -m "Board run $RUN_KEY"
+            git commit -q -m "HFH agent$([ "$REVISION" = 1 ] && echo ' revision'): $TASK_TITLE" -m "Board run $RUN_KEY"
           fi
           if [ "$(git rev-list --count "origin/$BASE_BRANCH..HEAD")" -eq 0 ]; then
+            if [ "$REVISION" = 1 ]; then echo "::error title=No changes::The agent made no changes for this revision. Its explanation is in the run summary."; exit 1; fi
             echo "The agent made no changes, so no pull request was opened."
             exit 0
           fi
 
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/$BRANCH"
+          if [ "$REVISION" = 1 ]; then
+            PR=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number -q '.[0].number')
+            if [ -z "$PR" ]; then echo "::error title=No open pull request::Pushed the revision to $BRANCH, but it has no open pull request."; exit 1; fi
+            { printf '## Revision (board run `%s`)\n\n' "$RUN_KEY"; cat /tmp/summary.md; } > /tmp/revision.md
+            gh pr comment "$PR" --repo "$REPO" --body-file /tmp/revision.md
+            { cat /tmp/revision.md; printf '\n\n---\n\n'; gh pr view "$PR" --repo "$REPO" --json body -q .body; } | head -c 60000 > /tmp/body.md
+            gh pr edit "$PR" --repo "$REPO" --body-file /tmp/body.md
+            exit 0
+          fi
           { printf 'Opened by the HealthForceHub PM board (run `%s`).\n\n' "$RUN_KEY"; cat /tmp/summary.md; } > /tmp/body.md
           gh pr create --draft --repo "$REPO" --base "$BASE_BRANCH" --head "$BRANCH" \
             --title "[HFH agent$([ "$MODE" = dry_run ] && echo ' dry run')] $TASK_TITLE" --body-file /tmp/body.md

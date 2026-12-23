@@ -8,7 +8,7 @@ const P = require('./_prcheck');
 function create(env = process.env, fetchImpl = fetch) {
   return async function handler(req, res) {
     if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return L.send(res, 405, { error: 'Use GET.' }); }
-    const reviewKey = env.PR_REVIEW_KEY || '';
+    const reviewKey = String(env.PR_REVIEW_KEY || '').trim();
     if (!reviewKey) return L.send(res, 503, { error: 'Pull request checks are not configured. Set PR_REVIEW_KEY in Vercel.' });
     if (!L.checkPass(req.headers['x-review-key'], reviewKey)) return L.send(res, 401, { error: 'Missing or incorrect x-review-key header.' });
 
@@ -18,7 +18,10 @@ function create(env = process.env, fetchImpl = fetch) {
     const run = url.searchParams.get('run') || '';
     if (!repo || (!P.TASK_KEY_RE.test(key) && !L.RUN_KEY_RE.test(run))) return L.send(res, 400, { error: 'Pass repo and either key (7 characters) or run.' });
 
-    const cfg = { sbUrl: (env.SUPABASE_URL || T.DEFAULT_SB_URL).replace(/\/$/, ''), sbKey: env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY || T.DEFAULT_SB_KEY };
+    // Board data is limited to signed-in team members, so the server reads it with the server-only key.
+    const sbKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY || '').trim();
+    if (!sbKey) return L.send(res, 503, { error: 'Pull request checks are not configured. Set SUPABASE_SERVICE_ROLE_KEY in Vercel.' });
+    const cfg = { sbUrl: (env.SUPABASE_URL || T.DEFAULT_SB_URL).replace(/\/$/, ''), sbKey };
     const filter = P.TASK_KEY_RE.test(key) ? 'id=ilike.*' + key.toLowerCase() : 'delivery->agentRun->>key=eq.' + run;
     const r = await T.sbFetch(cfg, 'tasks?select=id,title,description,status,assignee,delivery&' + filter, {}, fetchImpl);
     if (!r.ok) return L.send(res, 502, { error: 'Reading tasks failed (' + r.status + ').' });

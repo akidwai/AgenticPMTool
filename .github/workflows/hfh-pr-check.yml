@@ -7,6 +7,10 @@
 #   Secrets:   HFH_REVIEW_KEY           - the same value as PR_REVIEW_KEY in the board's Vercel settings
 #              CLAUDE_CODE_OAUTH_TOKEN  - your Claude plan token (or ANTHROPIC_API_KEY)
 #   Variables: HFH_BOARD_URL            - optional; defaults to https://agentic-pm-tool.vercel.app
+#              HFH_VERIFY_COMMANDS      - the commands that prove a change works, e.g. "npm ci && npm test"
+#              HFH_USE_BOARD_COMMANDS   - "true" to run the task's Verification commands from the board instead.
+#                                         Leave unset for private repositories: until the board has sign-in,
+#                                         anyone who can edit a task could otherwise run commands next to your code.
 # Then: Settings > Branches > add a rule for main: "Require status checks to pass before
 # merging" and pick "HFH requirements check". Public repositories can do this on the free plan.
 #
@@ -15,7 +19,7 @@
 #
 # What it checks:
 #   1. The pull request is linked to a board task that has acceptance criteria.
-#   2. The task's verification commands pass (run in a job with read-only access and no secrets).
+#   2. The verification commands pass (HFH_VERIFY_COMMANDS; run in a job with read-only access and no secrets).
 #   3. Claude Code reviews the change against every acceptance criterion and flags risks.
 # The check fails if anything is missing, failing, not met or unclear. Fix it and push again.
 # Pull requests from forks are not checked automatically (they never receive your secrets).
@@ -55,6 +59,8 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           REPO: ${{ github.repository }}
           REVIEW_KEY: ${{ secrets.HFH_REVIEW_KEY }}
+          VERIFY_COMMANDS: ${{ vars.HFH_VERIFY_COMMANDS }}
+          USE_BOARD_COMMANDS: ${{ vars.HFH_USE_BOARD_COMMANDS }}
         run: |
           set -uo pipefail
           fail() { echo "ok=false" >> "$GITHUB_OUTPUT"; echo "message=$1" >> "$GITHUB_OUTPUT"; echo "::warning::$1"; exit 0; }
@@ -67,6 +73,11 @@ jobs:
           code=$(curl -sS -o brief.json -w '%{http_code}' -H "x-review-key: $REVIEW_KEY" "$HFH_BOARD_URL/api/pr-brief?repo=$REPO&$query" || echo 000)
           if [ "$code" != "200" ]; then fail "The board couldn't provide the task (HTTP $code): $(jq -r '.error // empty' brief.json 2>/dev/null | head -c 300)"; fi
           [ "$(jq -r '.repoMatches' brief.json)" = "true" ] || fail "Task $(jq -r .key brief.json) belongs to $(jq -r .taskRepo brief.json), not $REPO."
+          # Verification commands come from this repository's settings, not from the board, unless opted in.
+          if [ -n "${VERIFY_COMMANDS//[[:space:]]/}" ]; then jq --arg c "$VERIFY_COMMANDS" '.commands=$c | .commandsFrom="repository"' brief.json > b2.json
+          elif [ "$USE_BOARD_COMMANDS" = "true" ]; then jq '.commandsFrom="board task"' brief.json > b2.json
+          else jq '.commands="" | .commandsFrom="none"' brief.json > b2.json; fi
+          mv b2.json brief.json
           [ -n "$(jq -r '.criteria | gsub("\\s";"")' brief.json)" ] || fail "Task $(jq -r .key brief.json) has no acceptance criteria. Add them on the board, then push again or re-run this check."
           echo "ok=true" >> "$GITHUB_OUTPUT"
           echo "message=" >> "$GITHUB_OUTPUT"
@@ -210,9 +221,9 @@ jobs:
               # Tests
               tr = env('TESTS_RESULT')
               if tr == 'skipped':
-                  add('**Verification commands:** none on the task. ⚠️ Add them on the board (for example `npm test`) so every pull request runs them.')
+                  add('**Verification commands:** none set. ⚠️ Add the repository variable `HFH_VERIFY_COMMANDS` (for example `npm ci && npm test`) so every pull request runs them.')
               elif tr == 'success' and env('TESTS_EXIT') == '0':
-                  add('**Verification commands:** ✅ passed')
+                  add(f"**Verification commands:** ✅ passed (from the {brief.get('commandsFrom') or 'task'})")
               else:
                   failed = True
                   add(f"**Verification commands:** ❌ failed (exit code {env('TESTS_EXIT') or 'unknown'})")

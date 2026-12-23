@@ -144,5 +144,23 @@ async function call(handler, req) { const res = mockRes(); await handler(req, re
   assert.equal(res.json().failure, null);
   assert.ok(!f.calls.some(c => /\/jobs/.test(c.url)));
 
-  console.log('Passed: repo parsing, input validation, passphrase + allowlist gates, workflow dispatch payload, dry-run mode, default-branch lookup, GitHub error reporting, run/PR status mapping, and failure reasons from the job log.');
+  // Keys pasted with stray whitespace still match; empty keys never do.
+  assert.equal(L.checkPass(' open sesame\n', 'open sesame'), true);
+  assert.equal(L.checkPass('open sesame', ' open sesame \r\n'), true);
+  assert.equal(L.checkPass('', ''), false);
+  assert.equal(L.checkPass('   ', '   '), false);
+
+  // One token per owner: Healthforcehub repos use GITHUB_TOKEN_HEALTHFORCEHUB, others use GITHUB_TOKEN.
+  const multi = L.config({ GITHUB_TOKEN: ' ghp_default ', GITHUB_TOKEN_HEALTHFORCEHUB: 'ghp_org\n', AGENT_RUN_PASSPHRASE: 'p', AGENT_ALLOWED_REPOS: 'x/y' });
+  assert.equal(L.ownerTokenName('Healthforcehub'), 'GITHUB_TOKEN_HEALTHFORCEHUB');
+  assert.equal(L.ownerTokenName('my-org.io'), 'GITHUB_TOKEN_MY_ORG_IO');
+  assert.equal(L.tokenFor(multi, '/repos/Healthforcehub/vela-all/pulls'), 'ghp_org');
+  assert.equal(L.tokenFor(multi, '/repos/healthforcehub/vela-all/pulls'), 'ghp_org', 'owner match is case-insensitive');
+  assert.equal(L.tokenFor(multi, '/repos/akidwai/agent-sandbox/pulls'), 'ghp_default');
+  const seen = [];
+  await L.gh(multi, '/repos/Healthforcehub/vela-all/pulls', {}, async (u, o) => { seen.push(o.headers.Authorization); return { ok: true, status: 200, text: async () => '[]' }; });
+  assert.deepEqual(seen, ['Bearer ghp_org']);
+  assert.ok(!L.config({ GITHUB_TOKEN_HEALTHFORCEHUB: 't', AGENT_RUN_PASSPHRASE: 'p', AGENT_ALLOWED_REPOS: 'x/y' }).error, 'an owner token alone is enough');
+
+  console.log('Passed: key trimming, per-owner tokens, repo parsing, input validation, passphrase + allowlist gates, workflow dispatch payload, dry-run mode, default-branch lookup, GitHub error reporting, run/PR status mapping, and failure reasons from the job log.');
 })().catch(e => { console.error(e); process.exit(1); });

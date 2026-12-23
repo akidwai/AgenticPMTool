@@ -240,3 +240,26 @@ Asif wants support tickets scored and routed to a Dev Agent or a Human Developer
   - A "PR check: ..." card chip, evidence, an automatic review request, approval cleared by new commits, and a Done gate.
 - Tests: `tests/pr-check-api.cjs` and `tests/pr-check-dom.cjs`, plus local runs of the workflow's decision script. All 9 suites pass.
 - The team sign-in patch (on hold) changes `api/_tickets.js` too, so rebase it before applying.
+
+## Organization repositories and safer verification commands (2026-12-02)
+- Per-owner GitHub tokens (`GITHUB_TOKEN_<OWNER>`) so the board can reach Healthforcehub repositories (vela-all) and akidwai's at the same time.
+- Keys and passphrases are trimmed before comparing, after two setup failures caused by pasted whitespace.
+- hfh-pr-check runs `HFH_VERIFY_COMMANDS` from the repository settings, not commands from the board, unless `HFH_USE_BOARD_COMMANDS=true`. The board is still open (no sign-in), so board-supplied commands must not run next to private code.
+
+## PR check results for private repositories (2026-12-03)
+- Fine-grained tokens can't get the Checks permission, so `/api/pr-check` couldn't read check runs on private repositories (vela-all). When check-runs is refused, it now reads the latest "HFH PR check" workflow run for the commit and its "HFH requirements check" job through Actions.
+- The Healthforcehub token (`GITHUB_TOKEN_HEALTHFORCEHUB`) has read-only Actions, Issues, Metadata and Pull requests on vela-all.
+## Team sign-in and locked database rules (2026-11-30)
+- The board now opens behind a sign-in screen: email → 6-digit code (or the email's link) → `hfh_team_member()` check → board loads. No board data is requested before sign-in. People not on `pm_team` see "You're not on the team list yet".
+- Their name comes from the team list. A Sign out button clears `emr-` keys from the browser.
+- SQL in two steps: `team_sign_in_step1.sql` (team list and functions, safe) and `team_sign_in_step2_lock.sql` (team-only rules on every public table). `team_sign_in_rollback.sql` reopens the tables if needed.
+- The ticket API now requires `SUPABASE_SERVICE_ROLE_KEY` and sends new-style secret keys only in the `apikey` header.
+- Tests: new `tests/auth-dom.cjs` (fake Supabase client); tickets-api covers the missing server key. All 8 suites pass.
+- Known follow-up: review approvals still trust the switchable developer name. A next step is to tie decisions to the signed-in identity.
+- (2026-12-03, rebased) `/api/pr-brief` now also requires `SUPABASE_SERVICE_ROLE_KEY`, because after the lock the page key can't read tasks. The `DEFAULT_SB_KEY` fallback is removed everywhere. All 10 test suites pass.
+
+## Password sign-in and a narrower lock (2026-12-03)
+- The sign-in screen is now **email and password** (`signInWithPassword`); it sends no email. "Forgot password or first time here?" sends a 6-digit code (`signInWithOtp`). The code alone doesn't open the board: the person must choose a password (`updateUser`) first. `authSettingPassword` holds back the automatic `SIGNED_IN` entry until then.
+- Passwords need at least 10 characters, with letters and numbers. A **Password** button next to Sign out changes it while signed in.
+- `team_sign_in_step2_lock.sql` now only touches the board's tables (tasks, members, projects, pm_settings, pm_stakeholders, pm_tickets) and limits `events` reads to the team. The first version replaced every table's rules, which would have opened the already deny-all tables (customers, transactions, users, agent_*, workflows...) to team members. The narrower version is what was applied in production on 2026-12-03. The rollback restores the previous open rules for exactly those tables.
+- Verified from outside: the public key reads nothing and can't insert.
